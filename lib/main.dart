@@ -14,8 +14,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'actualizador.dart';
 
 // =============================================================
 //  COLORES Y FUENTE (cámbialos aquí y cambia toda la app)
@@ -1088,6 +1091,10 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(mensaje)));
     };
+    // Al abrir, mira si hay versión nueva (cuando la pantalla ya existe)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) buscarActualizacion(context);
+    });
   }
 
   void abrirMenu() {
@@ -1653,6 +1660,14 @@ class PanelOpciones extends StatelessWidget {
                   onTap: cancion == null ? null : r.cargarLetraManual,
                 ),
                 ListTile(
+                  leading:
+                      const Icon(Icons.system_update, color: colorTextoSuave),
+                  title: const Text('Buscar actualizaciones',
+                      style: TextStyle(color: colorTexto)),
+                  onTap: () =>
+                      buscarActualizacion(context, avisarSiempre: true),
+                ),
+                ListTile(
                   leading: const Icon(Icons.description_outlined,
                       color: colorTextoSuave),
                   title: const Text('Licencias',
@@ -1660,6 +1675,14 @@ class PanelOpciones extends StatelessWidget {
                   onTap: () => showLicensePage(
                     context: context,
                     applicationName: 'Xly',
+                  ),
+                ),
+                // Versión instalada (sale de pubspec.yaml)
+                FutureBuilder<PackageInfo>(
+                  future: PackageInfo.fromPlatform(),
+                  builder: (context, datos) => Text(
+                    'Xly ${datos.data?.version ?? ''}',
+                    style: const TextStyle(color: colorAcento, fontSize: 13),
                   ),
                 ),
                 const SizedBox(height: 12),
