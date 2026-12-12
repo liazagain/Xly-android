@@ -54,6 +54,11 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("release")
+            // Reglas de R8 para que yt-dlp (youtubedl-android + Jackson) funcione en release
+            proguardFiles(
+                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }
