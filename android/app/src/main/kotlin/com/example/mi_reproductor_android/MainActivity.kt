@@ -74,9 +74,17 @@ class MainActivity : AudioServiceActivity() {
             } catch (e: YoutubeDL.CanceledException) {
                 principal.post { result.error("cancelado", "Descarga cancelada", null) }
             } catch (e: Throwable) {
-                principal.post { result.error("fallo", e.message ?: e.toString(), null) }
+                principal.post { result.error("fallo", describir(e), null) }
             }
         }
+    }
+
+    // Texto del error con su tipo y su causa. Algunos errores (como
+    // ExceptionInInitializerError) no traen mensaje y la causa real es lo útil.
+    private fun describir(e: Throwable): String {
+        val causa = generateSequence(e) { it.cause }.last()
+        val base = e.message ?: e.javaClass.simpleName
+        return if (causa !== e) "$base (causa: ${causa.javaClass.simpleName}: ${causa.message})" else base
     }
 
     // Ambas son seguras de llamar varias veces: solo la primera vez hacen trabajo
