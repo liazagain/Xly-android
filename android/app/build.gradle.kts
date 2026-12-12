@@ -25,7 +25,8 @@ android {
         applicationId = "com.example.mi_reproductor_android"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // yt-dlp (youtubedl-android) necesita Android 7.0 (API 24) o más
+        minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -33,6 +34,12 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+    // youtubedl-android necesita sacar sus programas (python, ffmpeg) de las librerías nativas
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
     signingConfigs {
         create("release") {
@@ -59,4 +66,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // yt-dlp + ffmpeg empaquetados para Android
+    implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
 }

@@ -19,6 +19,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'actualizador.dart';
+import 'descargas.dart';
 
 // =============================================================
 //  COLORES Y FUENTE (cámbialos aquí y cambia toda la app)
@@ -771,6 +772,21 @@ class Reproductor extends ChangeNotifier {
       alError?.call('No se pudieron agregar los archivos: $e');
     }
     leyendoArchivos = false;
+    notifyListeners();
+  }
+
+  // Agrega a la biblioteca un archivo que ya está en la carpeta de la app
+  // (por ejemplo, una descarga). Si tiene un .lrc con el mismo nombre, lo toma.
+  Future<void> agregarRuta(String ruta) async {
+    if (biblioteca.any((c) => c.ruta == ruta)) return;
+    try {
+      final nuevas = await leerEnSegundoPlano([ruta]);
+      biblioteca.addAll(nuevas);
+      if (listaActivaId == 'biblioteca') cola.addAll(nuevas);
+      _guardar();
+    } catch (e) {
+      alError?.call('No se pudo agregar la canción: $e');
+    }
     notifyListeners();
   }
 
@@ -1642,6 +1658,23 @@ class PanelOpciones extends StatelessWidget {
                   ),
                   value: r.cambiarTono,
                   onChanged: r.cambiarCambioDeTono,
+                ),
+                ListTile(
+                  leading: const Icon(Icons.download_outlined,
+                      color: colorTextoSuave),
+                  title: const Text('Descargar música',
+                      style: TextStyle(color: colorTexto)),
+                  subtitle: const Text(
+                    'Con yt-dlp, letra (.lrc) y portada',
+                    style: TextStyle(color: colorTextoSuave),
+                  ),
+                  onTap: () {
+                    final navegador = Navigator.of(context);
+                    navegador.pop(); // cierra el panel
+                    navegador.push(MaterialPageRoute(
+                      builder: (_) => PantallaDescargar(reproductor: r),
+                    ));
+                  },
                 ),
                 ListTile(
                   enabled: cancion != null,
