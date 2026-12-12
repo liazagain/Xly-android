@@ -1660,23 +1660,6 @@ class PanelOpciones extends StatelessWidget {
                   onChanged: r.cambiarCambioDeTono,
                 ),
                 ListTile(
-                  leading: const Icon(Icons.download_outlined,
-                      color: colorTextoSuave),
-                  title: const Text('Descargar música',
-                      style: TextStyle(color: colorTexto)),
-                  subtitle: const Text(
-                    'Con yt-dlp, letra (.lrc) y portada',
-                    style: TextStyle(color: colorTextoSuave),
-                  ),
-                  onTap: () {
-                    final navegador = Navigator.of(context);
-                    navegador.pop(); // cierra el panel
-                    navegador.push(MaterialPageRoute(
-                      builder: (_) => PantallaDescargar(reproductor: r),
-                    ));
-                  },
-                ),
-                ListTile(
                   enabled: cancion != null,
                   leading: const Icon(Icons.lyrics_outlined,
                       color: colorTextoSuave),
@@ -2079,27 +2062,61 @@ class PantallaMenu extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       SizedBox(
-                        width: double.infinity,
                         height: 52,
-                        child: FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: colorDurazno,
-                            foregroundColor: colorFondo,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: colorDurazno,
+                                  foregroundColor: colorFondo,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                                onPressed: () => _abrir(
+                                  context,
+                                  PantallaEditarPlaylist(reproductor: r),
+                                ),
+                                child: const Text(
+                                  '+ Nueva playlist',
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                          onPressed: () => _abrir(
-                            context,
-                            PantallaEditarPlaylist(reproductor: r),
-                          ),
-                          child: const Text(
-                            '+ Nueva playlist',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.bold,
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 1,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: colorBoton,
+                                  foregroundColor: colorAcento,
+                                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                                onPressed: () => _abrir(
+                                  context,
+                                  PantallaDescargar(reproductor: r),
+                                ),
+                                child: const Text(
+                                  'Descargar',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
                       ),
                     ],

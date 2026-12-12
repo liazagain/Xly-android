@@ -4,6 +4,9 @@
     <!-- Para buscar actualizaciones (la versión release lo necesita) -->
     <uses-permission android:name="android.permission.INTERNET"/>
 
+    <!-- Para avisar cuando termina una descarga (Android 13 o más) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
     <!-- Para que la música siga con la pantalla apagada -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>

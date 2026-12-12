@@ -1,5 +1,13 @@
 package com.example.mi_reproductor_android
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -8,6 +16,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 // Usa AudioServiceActivity (no FlutterActivity) para que siga funcionando
@@ -17,6 +26,8 @@ class MainActivity : AudioServiceActivity() {
 
     companion object {
         private const val CANAL = "xly/descargas"
+        private const val CANAL_NOTIFICACIONES = "xly_descargas"
+        private const val CODIGO_PERMISO_NOTIFICACIONES = 4711
         private val hilos = Executors.newCachedThreadPool()
         private val principal = Handler(Looper.getMainLooper())
 
@@ -26,6 +37,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private var metodos: MethodChannel? = null
+    private var permisoPendiente: MethodChannel.Result? = null
+    private var idNotificacion = 1000
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -47,6 +60,17 @@ class MainActivity : AudioServiceActivity() {
                 "info" -> {
                     val url = call.argument<String>("url")!!
                     correr(result) { info(url) }
+                }
+                "buscar" -> {
+                    val consulta = call.argument<String>("consulta")!!
+                    correr(result) { buscar(consulta) }
+                }
+                "permisoNotificaciones" -> pedirPermisoNotificaciones(result)
+                "notificar" -> {
+                    val titulo = call.argument<String>("titulo") ?: ""
+                    val texto = call.argument<String>("texto") ?: ""
+                    notificar(titulo, texto)
+                    result.success(true)
                 }
                 "descargar" -> {
                     val id = call.argument<String>("id")!!
@@ -93,6 +117,106 @@ class MainActivity : AudioServiceActivity() {
         FFmpeg.getInstance().init(applicationContext)
     }
 
+    // Busca en YouTube (sin descargar nada) y devuelve hasta 8 resultados
+    private fun buscar(consulta: String): List<Map<String, Any?>> {
+        iniciar()
+        val pedido = YoutubeDLRequest("ytsearch8:$consulta")
+        pedido.addOption("--flat-playlist") // solo la lista, sin abrir cada video: es rápido
+        pedido.addOption("--dump-json")
+        val salida = YoutubeDL.getInstance().execute(pedido, null, null).out
+
+        fun JSONObject.texto(clave: String) = if (isNull(clave)) "" else optString(clave)
+
+        val lista = mutableListOf<Map<String, Any?>>()
+        for (linea in salida.lineSequence()) {
+            val bruto = linea.trim()
+            if (!bruto.startsWith("{")) continue
+            try {
+                val j = JSONObject(bruto)
+                val id = j.texto("id")
+                var url = j.texto("url")
+                if (!url.startsWith("http")) url = "https://www.youtube.com/watch?v=$id"
+                val miniaturas = j.optJSONArray("thumbnails")
+                var miniatura = j.texto("thumbnail")
+                if (miniatura.isEmpty() && miniaturas != null && miniaturas.length() > 0) {
+                    miniatura = miniaturas.getJSONObject(miniaturas.length() - 1).texto("url")
+                }
+                lista.add(
+                    mapOf(
+                        "titulo" to j.texto("title"),
+                        "canal" to j.texto("channel").ifEmpty { j.texto("uploader") },
+                        "duracion" to (if (j.isNull("duration")) 0 else j.optDouble("duration", 0.0).toInt()),
+                        "miniatura" to miniatura.ifEmpty { null },
+                        "url" to url,
+                    )
+                )
+            } catch (_: Exception) {
+                // una línea rara no debe tumbar toda la búsqueda
+            }
+        }
+        return lista
+    }
+
+    // Android 13+ pide permiso para mostrar notificaciones
+    private fun pedirPermisoNotificaciones(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            result.success(true)
+            return
+        }
+        permisoPendiente?.success(false)
+        permisoPendiente = result
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), CODIGO_PERMISO_NOTIFICACIONES)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == CODIGO_PERMISO_NOTIFICACIONES) {
+            permisoPendiente?.success(
+                grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            )
+            permisoPendiente = null
+        }
+    }
+
+    // Notificación simple de "descarga lista" (al tocarla se abre Xly)
+    private fun notificar(titulo: String, texto: String) {
+        try {
+            val gestor = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                gestor.createNotificationChannel(
+                    NotificationChannel(
+                        CANAL_NOTIFICACIONES,
+                        "Descargas",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    )
+                )
+            }
+            val abrir = packageManager.getLaunchIntentForPackage(packageName)
+            val intencion = abrir?.let {
+                PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE)
+            }
+            val constructor =
+                if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CANAL_NOTIFICACIONES)
+                else Notification.Builder(this)
+            val notificacion = constructor
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(titulo)
+                .setContentText(texto)
+                .setAutoCancel(true)
+                .setContentIntent(intencion)
+                .build()
+            gestor.notify(idNotificacion++, notificacion)
+        } catch (_: Throwable) {
+            // si no se puede mostrar el aviso, la descarga igual quedó guardada
+        }
+    }
+
     private fun info(url: String): Map<String, Any?> {
         iniciar()
         val pedido = YoutubeDLRequest(url)
@@ -110,10 +234,17 @@ class MainActivity : AudioServiceActivity() {
         iniciar()
         val pedido = YoutubeDLRequest(url)
         pedido.addOption("--no-playlist")
-        pedido.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best")
+        // formato: mp3, opus (se guarda como .ogg), flac o m4a
+        val selector = when (formato) {
+            "m4a" -> "bestaudio[ext=m4a]/bestaudio/best"
+            "opus" -> "bestaudio[acodec=opus]/bestaudio/best"
+            else -> "bestaudio/best"
+        }
+        pedido.addOption("-f", selector)
         pedido.addOption("-x")
-        pedido.addOption("--audio-format", formato) // m4a o mp3
-        pedido.addOption("--audio-quality", "0")
+        pedido.addOption("--audio-format", formato)
+        // la calidad solo aplica a formatos con pérdida que se recodifican
+        if (formato == "mp3" || formato == "m4a") pedido.addOption("--audio-quality", "0")
         pedido.addOption("--embed-metadata")
         pedido.addOption("--embed-thumbnail") // la portada queda dentro del archivo
         pedido.addOption("--convert-thumbnails", "jpg")
