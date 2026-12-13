@@ -20,6 +20,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'actualizador.dart';
 import 'descargas.dart';
+import 'lrc.dart';
+import 'pantalla_letra.dart';
 import 'recargar.dart';
 
 // =============================================================
@@ -281,43 +283,6 @@ Future<void> salirDeVerdad(Reproductor r) async {
 // =============================================================
 //  LETRAS (formato .lrc)
 // =============================================================
-class LineaLetra {
-  const LineaLetra(this.tiempo, this.texto);
-
-  final Duration tiempo; // cuándo empieza esta línea
-  final String texto;
-}
-
-// Convierte el texto de un .lrc en una lista de líneas con tiempo.
-// Ejemplo de línea:  [01:23.45] I don't wanna hate you
-List<LineaLetra> parsearLrc(String texto) {
-  final marca = RegExp(r'\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]');
-  final marcaPalabra = RegExp(r'<\d+:\d+(?:[.:]\d+)?>'); // LRC "enhanced"
-  final lineas = <LineaLetra>[];
-
-  for (final linea in texto.split(RegExp(r'\r?\n'))) {
-    final marcas = marca.allMatches(linea).toList();
-    if (marcas.isEmpty) continue; // metadatos como [ar:...] se ignoran
-    final letra =
-        linea.replaceAll(marca, '').replaceAll(marcaPalabra, '').trim();
-    for (final m in marcas) {
-      final minutos = int.parse(m.group(1)!);
-      final segundos = int.parse(m.group(2)!);
-      final fraccion = m.group(3);
-      var ms = 0;
-      if (fraccion != null) {
-        ms = int.parse(fraccion.padRight(3, '0').substring(0, 3));
-      }
-      lineas.add(LineaLetra(
-        Duration(minutes: minutos, seconds: segundos, milliseconds: ms),
-        letra,
-      ));
-    }
-  }
-  lineas.sort((a, b) => a.tiempo.compareTo(b.tiempo));
-  return lineas;
-}
-
 // Lee bytes como texto: primero UTF-8, si falla usa Latin-1
 String decodificarTexto(List<int> bytes) {
   String texto;
@@ -581,6 +546,9 @@ class Reproductor extends ChangeNotifier {
   bool cambiarTono = false; // false = el tono se mantiene al cambiar velocidad
   bool mostrarLetras = true;
 
+  // true mientras se sincroniza: al terminar no pasa a la siguiente
+  bool detenerAlTerminar = false;
+
   Cancion? get cancionActual => actual == null ? null : cola[actual!];
 
   // La línea de letra que toca ahora mismo (null = no hay)
@@ -794,6 +762,56 @@ class Reproductor extends ChangeNotifier {
   // true si la letra de esta canción la cargó la persona a mano
   bool tieneLetraManual(String ruta) => _letrasManuales.containsKey(ruta);
 
+  // Cambia la letra de una canción en la biblioteca y en la cola
+  void _ponerLetra(String ruta, List<LineaLetra> letra) {
+    for (final lista in [biblioteca, cola]) {
+      final i = lista.indexWhere((c) => c.ruta == ruta);
+      if (i != -1) lista[i] = lista[i].conLetra(letra);
+    }
+  }
+
+  // El contenido del .lrc de una canción ('' = no tiene). Sirve para ver
+  // letras pegadas que todavía no tienen tiempos.
+  String textoLetra(String ruta) {
+    try {
+      final archivo = File('${sinExtension(ruta)}.lrc');
+      if (archivo.existsSync()) {
+        return decodificarTexto(archivo.readAsBytesSync());
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  // Guarda la letra junto a la canción. Queda marcada como "manual" para que
+  // "Recargar música" no la pise (salvo que la persona lo pida).
+  Future<bool> guardarLetra(String ruta, String contenido) async {
+    try {
+      final destino = File('${sinExtension(ruta)}.lrc');
+      await destino.writeAsString(contenido, flush: true);
+      _letrasManuales[ruta] = destino.path;
+      _ponerLetra(ruta, parsearLrc(contenido));
+      _guardar();
+      notifyListeners();
+      return true;
+    } catch (e) {
+      alError?.call('No se pudo guardar la letra: $e');
+      return false;
+    }
+  }
+
+  Future<void> borrarLetra(String ruta) async {
+    try {
+      final archivo = File('${sinExtension(ruta)}.lrc');
+      if (await archivo.exists()) await archivo.delete();
+      _letrasManuales.remove(ruta);
+      _ponerLetra(ruta, const []);
+      _guardar();
+      notifyListeners();
+    } catch (e) {
+      alError?.call('No se pudo borrar la letra: $e');
+    }
+  }
+
   // Vuelve a leer un archivo de la biblioteca (por ejemplo después de cambiarle
   // la portada o la letra) y actualiza lo que se ve, sin cortar la música.
   Future<void> recargarArchivo(String ruta) async {
@@ -859,17 +877,9 @@ class Reproductor extends ChangeNotifier {
         alError?.call('Ese archivo no tiene tiempos como [01:23.45]');
         return;
       }
-      final nueva = cancion.conLetra(letra);
-      final iCola = cola.indexWhere((c) => c.ruta == cancion.ruta);
-      if (iCola != -1) cola[iCola] = nueva;
-      final iBib = biblioteca.indexWhere((c) => c.ruta == cancion.ruta);
-      if (iBib != -1) biblioteca[iBib] = nueva;
       // Se guarda una copia junto a la canción
-      final destino = File('${sinExtension(cancion.ruta)}.lrc');
-      await destino.writeAsBytes(await archivo.readAsBytes());
-      _letrasManuales[cancion.ruta] = destino.path;
-      _guardar();
-      notifyListeners();
+      await guardarLetra(
+          cancion.ruta, decodificarTexto(await archivo.readAsBytes()));
     } catch (e) {
       alError?.call('No se pudo leer la letra: $e');
     }
@@ -999,15 +1009,18 @@ class Reproductor extends ChangeNotifier {
     await reproducir((actual! - 1 + total) % total);
   }
 
-  Future<void> buscar(Duration momento) => player.seek(momento);
+  Future<void> buscar(Duration momento) {
+    termino = false; // si ya había terminado, play sigue desde aquí
+    return player.seek(momento);
+  }
 
   Future<void> _alTerminar() async {
     if (actual == null) return;
-    if (repetir == Repetir.una) {
+    if (repetir == Repetir.una && !detenerAlTerminar) {
       await reproducir(actual!);
       return;
     }
-    final sig = _siguienteIndice(porFin: true);
+    final sig = detenerAlTerminar ? null : _siguienteIndice(porFin: true);
     if (sig != null) {
       await reproducir(sig);
       return;
@@ -1244,9 +1257,25 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
     );
   }
 
+  void abrirLetra() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => PantallaLetra(reproductor: r)),
+    );
+  }
+
   // La línea de letra en turquesa y el corazón de favorita a la derecha
   Widget letraYCorazon(Cancion? cancion) {
-    final linea = r.lineaActual;
+    var linea = r.lineaActual;
+    var color = colorAcento;
+    // Siempre hay algo que tocar para abrir la pantalla de letra
+    if (linea == null && cancion != null && r.mostrarLetras) {
+      if (cancion.letra.isEmpty) {
+        linea = '♪ Toca para ver o añadir letra';
+        color = colorTextoSuave;
+      } else {
+        linea = '♪'; // parte sin cantar
+      }
+    }
     final favorita = cancion != null && r.esFavorita(cancion);
     return SizedBox(
       height: 56,
@@ -1255,20 +1284,23 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 52),
-            child: Center(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 250),
-                child: linea == null
-                    ? const SizedBox.shrink(key: ValueKey('sin-letra'))
-                    : Text(
-                        linea,
-                        key: ValueKey(linea),
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            const TextStyle(fontSize: 14, color: colorAcento),
-                      ),
+            child: InkWell(
+              onTap: cancion == null ? null : abrirLetra,
+              borderRadius: BorderRadius.circular(8),
+              child: Center(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 250),
+                  child: linea == null
+                      ? const SizedBox.shrink(key: ValueKey('sin-letra'))
+                      : Text(
+                          linea,
+                          key: ValueKey(linea),
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14, color: color),
+                        ),
+                ),
               ),
             ),
           ),
