@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
@@ -16,7 +17,8 @@ bool puedeEscribirEtiquetas(String ruta) {
 }
 
 // Escribe título, artista, álbum y portada. Devuelve true si se escribió.
-// Es síncrona (lee y reescribe el archivo): llámala con Isolate.run.
+// Es síncrona (lee y reescribe el archivo): desde la app usa
+// escribirEtiquetasAparte.
 bool escribirEtiquetas(
   String ruta, {
   String? titulo,
@@ -41,7 +43,7 @@ bool escribirEtiquetas(
   }
 }
 
-// Duración del archivo en segundos (0 = no se pudo leer). Úsala con Isolate.run.
+// Duración del archivo en segundos (0 = no se pudo leer). Desde la app usa duracionAparte.
 int duracionDeArchivo(String ruta) {
   try {
     return readMetadata(File(ruta), getImage: false).duration?.inSeconds ?? 0;
@@ -49,3 +51,27 @@ int duracionDeArchivo(String ruta) {
     return 0;
   }
 }
+
+// ---------- en segundo plano (otro hilo) ----------
+// Isolate.run tiene que llamarse desde funciones sueltas como estas. Si se
+// llama dentro de un método, Dart intenta copiar al otro hilo también lo que
+// rodea al método (el gestor, el reproductor...) y falla con
+// "_RemoteRunner". Aquí solo se pueden copiar los parámetros.
+
+Future<bool> escribirEtiquetasAparte(
+  String ruta, {
+  String? titulo,
+  String? artista,
+  String? album,
+  Uint8List? portada,
+}) =>
+    Isolate.run(() => escribirEtiquetas(
+          ruta,
+          titulo: titulo,
+          artista: artista,
+          album: album,
+          portada: portada,
+        ));
+
+Future<int> duracionAparte(String ruta) =>
+    Isolate.run(() => duracionDeArchivo(ruta));

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -522,13 +521,13 @@ class GestorDescargas extends ChangeNotifier {
           final tituloTag = pista.titulo;
           final artistaTag = pista.artistasJuntos;
           final albumTag = pista.album;
-          final escrito = await Isolate.run(() => escribirEtiquetas(
-                rutaFinal,
-                titulo: tituloTag,
-                artista: artistaTag,
-                album: albumTag,
-                portada: bytes,
-              ));
+          final escrito = await escribirEtiquetasAparte(
+            rutaFinal,
+            titulo: tituloTag,
+            artista: artistaTag,
+            album: albumTag,
+            portada: bytes,
+          );
           portadaPuesta = escrito && bytes != null;
         }
       }
@@ -712,7 +711,7 @@ class GestorDescargas extends ChangeNotifier {
     final catalogo = Catalogo.instancia;
     final ruta = c.ruta;
     final datos = _datosDeCancion(c);
-    final duracionArchivo = await Isolate.run(() => duracionDeArchivo(ruta));
+    final duracionArchivo = await duracionAparte(ruta);
 
     // 1) Catálogo: la canción exacta (para portada, letra y para elegir el audio)
     final pista = await catalogo.buscarPista(
@@ -767,13 +766,13 @@ class GestorDescargas extends ChangeNotifier {
       final artistaTag = ponerDatos ? pista.artistasJuntos : null;
       final albumTag = ponerDatos ? pista.album : null;
       if (ponerDatos || bytes != null) {
-        final escrito = await Isolate.run(() => escribirEtiquetas(
-              ruta,
-              titulo: tituloTag,
-              artista: artistaTag,
-              album: albumTag,
-              portada: bytes,
-            ));
+        final escrito = await escribirEtiquetasAparte(
+          ruta,
+          titulo: tituloTag,
+          artista: artistaTag,
+          album: albumTag,
+          portada: bytes,
+        );
         portadaNueva = escrito && bytes != null;
         datosNuevos = escrito && ponerDatos;
       }
