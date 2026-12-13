@@ -54,7 +54,7 @@ String limpiarTitulo(String titulo) {
 }
 
 // Título "de catálogo": sin (feat. X), sin "- Remastered 2011", etc.
-// Sirve para buscar en Spotify y en las letras.
+// Sirve para buscar en los catálogos y en las letras.
 String tituloBase(String titulo) {
   var t = limpiarTitulo(titulo);
   t = t.replaceAll(

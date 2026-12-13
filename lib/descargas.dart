@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'gestor_descargas.dart';
 import 'main.dart';
 import 'motor_descargas.dart';
-import 'spotify.dart';
 
 // =============================================================
 //  DESCARGAR MÚSICA (pantalla)
@@ -136,181 +135,6 @@ class _InterruptorAvisosState extends State<InterruptorAvisos> {
 }
 
 // =============================================================
-//  OPCIONES: Spotify (datos y portada exactos)
-// =============================================================
-
-class OpcionSpotify extends StatefulWidget {
-  const OpcionSpotify({super.key});
-
-  @override
-  State<OpcionSpotify> createState() => _OpcionSpotifyState();
-}
-
-class _OpcionSpotifyState extends State<OpcionSpotify> {
-  bool _listo = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _recargar();
-  }
-
-  Future<void> _recargar() async {
-    final listo = await Spotify.instancia.configurado();
-    if (mounted) setState(() => _listo = listo);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: const Icon(Icons.album_outlined, color: colorTextoSuave),
-      title: const Text('Spotify (portada y datos exactos)',
-          style: TextStyle(color: colorTexto)),
-      subtitle: Text(
-        _listo
-            ? 'Configurado: las descargas usan la portada de Spotify'
-            : 'Sin configurar: toca para poner tu Client ID y Client Secret',
-        style: const TextStyle(color: colorTextoSuave),
-      ),
-      onTap: () async {
-        await mostrarConfigSpotify(context);
-        await _recargar();
-      },
-    );
-  }
-}
-
-Future<void> mostrarConfigSpotify(BuildContext context) async {
-  final spotify = Spotify.instancia;
-  final actual = await spotify.credenciales();
-  final id = TextEditingController(text: actual?.id ?? '');
-  final secreto = TextEditingController(text: actual?.secreto ?? '');
-  if (!context.mounted) return;
-
-  var probando = false;
-  var resultado = '';
-  var resultadoEsError = false;
-
-  InputDecoration campo(String texto) => InputDecoration(
-        labelText: texto,
-        labelStyle: const TextStyle(color: colorTextoSuave),
-        filled: true,
-        fillColor: colorFondo,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: BorderSide.none,
-        ),
-      );
-
-  await showDialog<void>(
-    context: context,
-    builder: (dialogo) => StatefulBuilder(
-      builder: (dialogo, setDialogo) => AlertDialog(
-        backgroundColor: colorBoton,
-        title: const Text('Spotify', style: TextStyle(color: colorTexto)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Xly usa Spotify para saber el nombre, el álbum y la portada '
-                'exactos de cada canción. Crea una app en '
-                'developer.spotify.com/dashboard y copia su Client ID y su '
-                'Client Secret. Se guardan solo en este teléfono.',
-                style: TextStyle(color: colorTextoSuave, fontSize: 14),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: id,
-                style: const TextStyle(color: colorTexto),
-                autocorrect: false,
-                decoration: campo('Client ID'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: secreto,
-                style: const TextStyle(color: colorTexto),
-                autocorrect: false,
-                obscureText: true,
-                decoration: campo('Client Secret'),
-              ),
-              if (probando || resultado.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  probando ? 'Probando...' : resultado,
-                  style: TextStyle(
-                    color: resultadoEsError ? colorFavorito : colorAcento,
-                    fontSize: 14,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          if (actual != null)
-            TextButton(
-              onPressed: probando
-                  ? null
-                  : () async {
-                      await spotify.guardarCredenciales('', '');
-                      if (dialogo.mounted) Navigator.pop(dialogo);
-                    },
-              child: const Text('Borrar',
-                  style: TextStyle(color: colorFavorito)),
-            ),
-          TextButton(
-            onPressed: probando ? null : () => Navigator.pop(dialogo),
-            child: const Text('Cerrar'),
-          ),
-          TextButton(
-            onPressed: probando
-                ? null
-                : () async {
-                    setDialogo(() {
-                      probando = true;
-                      resultado = '';
-                    });
-                    await spotify.guardarCredenciales(id.text, secreto.text);
-                    String mensaje;
-                    var error = false;
-                    if (!await spotify.configurado()) {
-                      mensaje = 'Se borraron las claves';
-                    } else {
-                      // Prueba real: busca una canción conocida
-                      final pista = await spotify.buscarPista(
-                        artista: 'Queen',
-                        cancion: 'Bohemian Rhapsody',
-                      );
-                      if (pista != null) {
-                        mensaje = 'Funciona: encontró "${pista.titulo}"';
-                      } else {
-                        error = true;
-                        mensaje = spotify.ultimoError ??
-                            'No se pudo probar. Revisa las claves';
-                      }
-                    }
-                    if (dialogo.mounted) {
-                      setDialogo(() {
-                        probando = false;
-                        resultado = mensaje;
-                        resultadoEsError = error;
-                      });
-                    }
-                  },
-            child: const Text('Guardar y probar',
-                style: TextStyle(color: colorAcento)),
-          ),
-        ],
-      ),
-    ),
-  );
-  id.dispose();
-  secreto.dispose();
-}
-
-// =============================================================
 //  PANTALLA
 // =============================================================
 
@@ -332,7 +156,6 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
   String _formato = 'mp3'; // mp3, ogg o flac
   bool _conLetra = true;
   bool _avisar = true;
-  bool _spotifyListo = true; // se confirma al abrir
   String _mensaje = '';
   bool _mensajeEsError = false;
   String _versionYtDlp = '';
@@ -346,9 +169,6 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     super.initState();
     _cargarPreferencias();
     _gestor.cargarLimite();
-    Spotify.instancia.configurado().then((listo) {
-      _poner(() => _spotifyListo = listo);
-    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _arrancar());
   }
 
@@ -577,7 +397,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
 
   String? get _notaFormato => switch (_formato) {
         'ogg' => 'OGG: audio Opus, sin recodificar (buena calidad y poco peso). '
-            'La portada será la de YouTube: para la de Spotify usa MP3 o FLAC',
+            'La portada será la de YouTube: para la portada exacta usa MP3 o FLAC',
         'flac' =>
           'FLAC pesa mucho más y no mejora la calidad: el audio de origen ya viene comprimido',
         _ => null,
@@ -801,15 +621,6 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                             );
                           },
                         ),
-                        if (!_spotifyListo) ...[
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Para que la portada y los datos sean los exactos, '
-                            'pon tus claves de Spotify en Opciones.',
-                            style: TextStyle(
-                                color: colorTextoSuave, fontSize: 13),
-                          ),
-                        ],
                         const SizedBox(height: 24),
                         const Text(
                           'Descarga solo música que tengas derecho a guardar. '

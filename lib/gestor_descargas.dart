@@ -8,11 +8,11 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'busqueda.dart';
+import 'catalogo.dart';
 import 'etiquetas.dart';
 import 'letras.dart';
 import 'main.dart';
 import 'motor_descargas.dart';
-import 'spotify.dart';
 
 // =============================================================
 //  GESTOR DE DESCARGAS
@@ -43,6 +43,7 @@ class OpcionesRecarga {
     required this.canciones,
     required this.letra,
     required this.portada,
+    required this.datos,
     required this.audio,
     required this.reemplazarLetrasManuales,
   });
@@ -50,6 +51,7 @@ class OpcionesRecarga {
   final List<Cancion> canciones;
   final bool letra;
   final bool portada;
+  final bool datos; // nombre, artista y álbum
   final bool audio; // volver a bajar el audio y reemplazar el archivo
   final bool reemplazarLetrasManuales;
 }
@@ -359,7 +361,7 @@ class GestorDescargas extends ChangeNotifier {
   Future<void> _ejecutar(TareaDescarga t) async {
     final avisar = await _leerAvisar();
     final carpeta = await carpetaMusica();
-    final spotify = Spotify.instancia;
+    final catalogo = Catalogo.instancia;
 
     String? nombre;
     String? destino;
@@ -370,10 +372,9 @@ class GestorDescargas extends ChangeNotifier {
 
       final enlace = comoEnlace(t.texto);
       final partes = enlace == null ? separarArtistaCancion(t.texto) : null;
-      final usaSpotify = await spotify.configurado();
 
       InfoDescarga elegido;
-      PistaSpotify? pista;
+      PistaCatalogo? pista;
       var oficial = true;
 
       if (enlace != null) {
@@ -388,31 +389,27 @@ class GestorDescargas extends ChangeNotifier {
           miniatura: leida.miniatura,
           url: enlace.toString(),
         );
-        if (usaSpotify) {
-          // Solo se usa Spotify si es claramente la misma canción
-          _mensaje(t, 'Buscando la portada exacta...');
-          final tituloYT = tituloBase(leida.titulo);
-          final dividido = separarArtistaCancion(tituloYT);
-          pista = await spotify.buscarPista(
-            artista: dividido?.artista ?? limpiarArtista(leida.canal),
-            cancion: dividido?.cancion ?? tituloYT,
-            duracionRef: leida.duracion,
-            estricto: true,
-          );
-          _revisarCancelacion(t);
-        }
+        // Solo se usa el catálogo si es claramente la misma canción
+        _mensaje(t, 'Buscando la portada exacta...');
+        final tituloYT = tituloBase(leida.titulo);
+        final dividido = separarArtistaCancion(tituloYT);
+        pista = await catalogo.buscarPista(
+          artista: dividido?.artista ?? limpiarArtista(leida.canal),
+          cancion: dividido?.cancion ?? tituloYT,
+          duracionRef: leida.duracion,
+          estricto: true,
+        );
+        _revisarCancelacion(t);
       } else {
         // ---- "artista - canción" o texto libre ----
-        // 1) Spotify dice cuál es la canción exacta (nombre, artistas, duración)
-        if (usaSpotify) {
-          _mensaje(t, 'Buscando en Spotify...');
-          pista = await spotify.buscarPista(
-            artista: partes?.artista,
-            cancion: partes?.cancion,
-            texto: t.texto,
-          );
-          _revisarCancelacion(t);
-        }
+        // 1) El catálogo dice cuál es la canción exacta (nombre, artista, duración)
+        _mensaje(t, 'Buscando la canción...');
+        pista = await catalogo.buscarPista(
+          artista: partes?.artista,
+          cancion: partes?.cancion,
+          texto: t.texto,
+        );
+        _revisarCancelacion(t);
         // 2) Con eso se busca en YouTube y se elige la versión oficial
         final artistasRef = pista?.artistas ?? [if (partes != null) partes.artista];
         final cancionRef = pista != null ? tituloBase(pista.titulo) : partes?.cancion;
@@ -475,10 +472,10 @@ class GestorDescargas extends ChangeNotifier {
       final rutaFinal = '${carpeta.path}/$nombreLibre.${t.formato}';
       destino = rutaFinal;
 
-      // La portada de Spotify se baja mientras se descarga el audio
+      // La portada del catálogo se baja mientras se descarga el audio
       final portadaUrl = pista?.portadaUrl;
       final Future<Uint8List?> portadaFuturo = portadaUrl != null
-          ? spotify.descargarPortada(portadaUrl)
+          ? catalogo.descargarPortada(portadaUrl)
           : Future<Uint8List?>.value(null);
 
       // ---- descargar el audio ----
@@ -516,8 +513,8 @@ class GestorDescargas extends ChangeNotifier {
         throw 'No se encontró el archivo descargado';
       }
 
-      // Datos exactos y portada de Spotify dentro del archivo
-      var portadaDeSpotify = false;
+      // Datos exactos y portada del catálogo dentro del archivo
+      var portadaPuesta = false;
       if (pista != null) {
         _mensaje(t, 'Poniendo la portada exacta...');
         final bytes = await portadaFuturo;
@@ -532,7 +529,7 @@ class GestorDescargas extends ChangeNotifier {
                 album: albumTag,
                 portada: bytes,
               ));
-          portadaDeSpotify = escrito && bytes != null;
+          portadaPuesta = escrito && bytes != null;
         }
       }
 
@@ -578,13 +575,13 @@ class GestorDescargas extends ChangeNotifier {
             ? 'con letra sincronizada'
             : (t.conLetra ? 'no se encontró letra' : 'sin letra'),
         if (pista != null)
-          portadaDeSpotify
-              ? 'portada de Spotify'
+          portadaPuesta
+              ? 'portada de ${pista.fuente}'
               : (puedeEscribirEtiquetas(rutaFinal)
-                  ? 'no se pudo poner la portada de Spotify'
+                  ? 'no se pudo poner la portada exacta'
                   : 'OGG no permite cambiar la portada (usa MP3 o FLAC)')
-        else if (usaSpotify)
-          spotify.ultimoError ?? 'sin coincidencia en Spotify: portada de YouTube',
+        else
+          catalogo.ultimoError ?? 'no se encontró en el catálogo: portada de YouTube',
         if (!oficial) 'no encontré la versión oficial, revisa que sea la correcta',
       ];
       _estado(
@@ -632,7 +629,7 @@ class GestorDescargas extends ChangeNotifier {
     final avisar = await _leerAvisar();
     final total = op.canciones.length;
     var revisadas = 0;
-    var letras = 0, portadas = 0, audios = 0, cambiadas = 0;
+    var letras = 0, portadas = 0, nombres = 0, audios = 0, cambiadas = 0;
     final sinResultado = <String>[];
     final conFallo = <String>[];
     try {
@@ -650,8 +647,9 @@ class GestorDescargas extends ChangeNotifier {
           final r = await _recargarUna(t, c, op, i, total);
           if (r.letra) letras++;
           if (r.portada) portadas++;
+          if (r.datos) nombres++;
           if (r.audio) audios++;
-          if (r.letra || r.portada || r.audio) {
+          if (r.letra || r.portada || r.datos || r.audio) {
             cambiadas++;
           } else {
             sinResultado.add(c.titulo);
@@ -672,6 +670,7 @@ class GestorDescargas extends ChangeNotifier {
         [
           if (op.letra) '$letras letras',
           if (op.portada) '$portadas portadas',
+          if (op.datos) '$nombres con nombre y álbum',
           if (op.audio) '$audios audios',
         ].join(' · '),
         if (sinResultado.isNotEmpty)
@@ -703,28 +702,25 @@ class GestorDescargas extends ChangeNotifier {
 
   // Recarga una sola canción. Es experimental: busca con el título y el artista
   // que tenga el archivo, así que puede equivocarse con etiquetas raras.
-  Future<({bool letra, bool portada, bool audio})> _recargarUna(
+  Future<({bool letra, bool portada, bool datos, bool audio})> _recargarUna(
     TareaDescarga t,
     Cancion c,
     OpcionesRecarga op,
     int indice,
     int total,
   ) async {
-    final spotify = Spotify.instancia;
+    final catalogo = Catalogo.instancia;
     final ruta = c.ruta;
     final datos = _datosDeCancion(c);
     final duracionArchivo = await Isolate.run(() => duracionDeArchivo(ruta));
 
-    // 1) Spotify: la canción exacta (para portada, letra y para elegir el audio)
-    PistaSpotify? pista;
-    if (await spotify.configurado()) {
-      pista = await spotify.buscarPista(
-        artista: datos.artista.isEmpty ? null : datos.artista,
-        cancion: datos.artista.isEmpty ? null : datos.cancion,
-        texto: datos.artista.isEmpty ? datos.cancion : null,
-        duracionRef: duracionArchivo,
-      );
-    }
+    // 1) Catálogo: la canción exacta (para portada, letra y para elegir el audio)
+    final pista = await catalogo.buscarPista(
+      artista: datos.artista.isEmpty ? null : datos.artista,
+      cancion: datos.artista.isEmpty ? null : datos.cancion,
+      texto: datos.artista.isEmpty ? datos.cancion : null,
+      duracionRef: duracionArchivo,
+    );
     _revisarCancelacion(t);
 
     // 2) Audio (opcional): se baja aparte y solo reemplaza al original si salió bien
@@ -752,24 +748,35 @@ class GestorDescargas extends ChangeNotifier {
     }
     _revisarCancelacion(t);
 
-    // 3) Portada (y datos exactos si el audio es nuevo) dentro del archivo
+    // 3) Portada, nombre y álbum dentro del archivo
     var portadaNueva = false;
-    final portadaUrl = pista?.portadaUrl;
-    if (pista != null && (op.portada || audioNuevo) && puedeEscribirEtiquetas(ruta)) {
+    var datosNuevos = false;
+    if (pista != null &&
+        (op.portada || op.datos || audioNuevo) &&
+        puedeEscribirEtiquetas(ruta)) {
+      final portadaUrl = pista.portadaUrl;
       final Uint8List? bytes = (op.portada && portadaUrl != null)
-          ? await spotify.descargarPortada(portadaUrl)
+          ? await catalogo.descargarPortada(portadaUrl)
           : null;
-      final tituloTag = audioNuevo ? pista.titulo : null;
-      final artistaTag = audioNuevo ? pista.artistasJuntos : null;
-      final albumTag = audioNuevo ? pista.album : null;
-      final escrito = await Isolate.run(() => escribirEtiquetas(
-            ruta,
-            titulo: tituloTag,
-            artista: artistaTag,
-            album: albumTag,
-            portada: bytes,
-          ));
-      portadaNueva = escrito && bytes != null;
+      // El nombre solo se cambia si la duración también cuadra: así una
+      // coincidencia dudosa (otra versión) no renombra tu canción
+      final coincide = duracionArchivo == 0 ||
+          (pista.duracion - duracionArchivo).abs() <= 8;
+      final ponerDatos = audioNuevo || (op.datos && coincide);
+      final tituloTag = ponerDatos ? pista.titulo : null;
+      final artistaTag = ponerDatos ? pista.artistasJuntos : null;
+      final albumTag = ponerDatos ? pista.album : null;
+      if (ponerDatos || bytes != null) {
+        final escrito = await Isolate.run(() => escribirEtiquetas(
+              ruta,
+              titulo: tituloTag,
+              artista: artistaTag,
+              album: albumTag,
+              portada: bytes,
+            ));
+        portadaNueva = escrito && bytes != null;
+        datosNuevos = escrito && ponerDatos;
+      }
     }
     _revisarCancelacion(t);
 
@@ -800,10 +807,15 @@ class GestorDescargas extends ChangeNotifier {
       }
     }
 
-    if (letraNueva || portadaNueva || audioNuevo) {
+    if (letraNueva || portadaNueva || datosNuevos || audioNuevo) {
       await t.reproductor.recargarArchivo(ruta);
     }
-    return (letra: letraNueva, portada: portadaNueva, audio: audioNuevo);
+    return (
+      letra: letraNueva,
+      portada: portadaNueva,
+      datos: datosNuevos,
+      audio: audioNuevo,
+    );
   }
 
   // Baja el audio con otro nombre y, solo si salió bien, reemplaza al archivo.

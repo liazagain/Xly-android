@@ -80,7 +80,7 @@ Map<String, dynamic>? elegirLetra(
 }
 
 // Devuelve el texto .lrc o null si no encontró una letra que coincida.
-//  - titulos / artistas: candidatos, el mejor primero (los de Spotify si se
+//  - titulos / artistas: candidatos, el mejor primero (los del catálogo si se
 //    tienen; si no, los del archivo y los del video, ya limpios)
 //  - album: ayuda a LRCLIB a dar con la grabación exacta (puede ir vacío)
 //  - duracion: segundos de la canción real (0 = no se sabe)

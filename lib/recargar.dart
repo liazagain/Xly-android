@@ -5,7 +5,6 @@ import 'descargas.dart';
 import 'gestor_descargas.dart';
 import 'main.dart';
 import 'motor_descargas.dart';
-import 'spotify.dart';
 
 // =============================================================
 //  RECARGAR MÚSICA (experimental)
@@ -37,17 +36,9 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
   late final Set<String> _seleccion = {...widget.seleccionInicial};
   bool _letra = true;
   bool _portada = true;
+  bool _datos = true;
   bool _audio = false;
   bool _manuales = false;
-  bool _spotifyListo = true; // se confirma al abrir
-
-  @override
-  void initState() {
-    super.initState();
-    Spotify.instancia.configurado().then((listo) {
-      if (mounted) setState(() => _spotifyListo = listo);
-    });
-  }
 
   Reproductor get _r => widget.reproductor;
 
@@ -63,7 +54,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
     final elegidas =
         _r.biblioteca.where((c) => _seleccion.contains(c.ruta)).toList();
     if (elegidas.isEmpty) return;
-    if (!(_letra || _portada || _audio)) return;
+    if (!(_letra || _portada || _datos || _audio)) return;
 
     final seguir = await showDialog<bool>(
       context: context,
@@ -77,7 +68,8 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
             'cada archivo, así que puede equivocarse, sobre todo si las '
             'etiquetas están mal. Prueba primero con pocas canciones.\n\n'
             '${_letra ? 'Las letras encontradas reemplazan a las que ya tenga la canción.\n' : ''}'
-            '${_portada ? 'La portada se cambia por la de Spotify (MP3, M4A y FLAC).\n' : ''}'
+            '${_portada ? 'La portada se cambia por la del catálogo (MP3, M4A y FLAC).\n' : ''}'
+            '${_datos ? 'El nombre, artista y álbum se reemplazan por los del catálogo.\n' : ''}'
             '${_audio ? 'El audio se reemplaza solo si se encuentra una versión segura; si falla, queda el original.\n' : ''}',
             style: const TextStyle(color: colorTextoSuave),
           ),
@@ -114,7 +106,8 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
       opciones: OpcionesRecarga(
         canciones: elegidas,
         letra: _letra,
-        portada: _portada && _spotifyListo,
+        portada: _portada,
+        datos: _datos,
         audio: _audio,
         reemplazarLetrasManuales: _manuales,
       ),
@@ -177,7 +170,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                       .toList();
                   final hayTandaActiva = tandas.any((t) => t.activa);
                   final sePuede = _seleccion.isNotEmpty &&
-                      (_letra || _portada || _audio) &&
+                      (_letra || _portada || _datos || _audio) &&
                       !hayTandaActiva;
                   return Column(
                     children: [
@@ -200,8 +193,8 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                         child: ListView(
                           children: [
                             const Text(
-                              'Experimental: vuelve a buscar la letra y la portada '
-                              'de canciones que ya tienes. Busca con el título y el '
+                              'Experimental: vuelve a buscar la letra, la portada, '
+                              'el nombre y el álbum de canciones que ya tienes. Busca con el título y el '
                               'artista del archivo y puede no ser exacta.',
                               style: TextStyle(
                                   color: colorTextoSuave, fontSize: 14),
@@ -212,11 +205,16 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                             const SizedBox(height: 6),
                             _fila(
                               'Recargar portada',
-                              _portada && _spotifyListo,
+                              _portada,
                               () => setState(() => _portada = !_portada),
-                              nota: _spotifyListo
-                                  ? 'Solo MP3, M4A y FLAC pueden cambiar de portada'
-                                  : 'Necesita las claves de Spotify (Opciones)',
+                              nota: 'Solo MP3, M4A y FLAC pueden cambiar de portada',
+                            ),
+                            const SizedBox(height: 6),
+                            _fila(
+                              'Recargar nombre y álbum',
+                              _datos,
+                              () => setState(() => _datos = !_datos),
+                              nota: 'Solo MP3, M4A y FLAC',
                             ),
                             const SizedBox(height: 6),
                             _fila(
