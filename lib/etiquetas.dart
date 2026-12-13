@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 
+import 'texto_etiquetas.dart';
+
 // =============================================================
 //  ETIQUETAS Y PORTADA (se escriben dentro del archivo de audio)
 //  audio_metadata_reader puede escribir en MP3, M4A y FLAC.
@@ -28,10 +30,16 @@ bool escribirEtiquetas(
 }) {
   if (!puedeEscribirEtiquetas(ruta)) return false;
   try {
+    // La librería reescribe todos los campos: a los que no cambian se les
+    // pasa el texto bien leído para no guardar caracteres rotos
+    final antes = leerTextosId3(File(ruta));
+    final nuevoTitulo = (titulo?.isNotEmpty ?? false) ? titulo : antes?.titulo;
+    final nuevoArtista = (artista?.isNotEmpty ?? false) ? artista : antes?.artista;
+    final nuevoAlbum = (album?.isNotEmpty ?? false) ? album : antes?.album;
     updateMetadata(File(ruta), (m) {
-      if (titulo != null && titulo.isNotEmpty) m.setTitle(titulo);
-      if (artista != null && artista.isNotEmpty) m.setArtist(artista);
-      if (album != null && album.isNotEmpty) m.setAlbum(album);
+      if (nuevoTitulo != null && nuevoTitulo.isNotEmpty) m.setTitle(nuevoTitulo);
+      if (nuevoArtista != null && nuevoArtista.isNotEmpty) m.setArtist(nuevoArtista);
+      if (nuevoAlbum != null && nuevoAlbum.isNotEmpty) m.setAlbum(nuevoAlbum);
       if (portada != null) {
         m.setPictures([Picture(portada, 'image/jpeg', PictureType.coverFront)]);
       }

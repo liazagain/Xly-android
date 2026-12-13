@@ -23,6 +23,8 @@ import 'descargas.dart';
 import 'lrc.dart';
 import 'pantalla_letra.dart';
 import 'recargar.dart';
+import 'elegir_musica.dart';
+import 'texto_etiquetas.dart';
 
 // =============================================================
 //  COLORES Y FUENTE (cámbialos aquí y cambia toda la app)
@@ -361,10 +363,15 @@ Cancion leerCancion(String ruta) {
   String? album;
   Uint8List? portada;
   try {
+    // Nombre, artista y álbum se leen aparte: ver texto_etiquetas.dart
+    final textos = leerTextosId3(File(ruta));
+    titulo = textos?.titulo;
+    artista = textos?.artista;
+    album = textos?.album;
     final datos = readMetadata(File(ruta), getImage: true);
-    titulo = datos.title;
-    artista = datos.artist;
-    album = datos.album;
+    titulo ??= arreglarTexto(datos.title);
+    artista ??= arreglarTexto(datos.artist);
+    album ??= arreglarTexto(datos.album);
     if (datos.pictures.isNotEmpty) portada = datos.pictures.first.bytes;
   } catch (_) {
     // Archivo sin etiquetas o formato raro: usamos el nombre del archivo
@@ -420,22 +427,28 @@ String sinExtension(String ruta) =>
     ruta.replaceAll(RegExp(r'\.[^.\\/]+$'), '');
 
 // Copia un archivo elegido y devuelve su ruta definitiva
-Future<String> copiarALaApp(PlatformFile elegido, Directory carpeta) async {
-  final nombre = elegido.name;
+// Dónde va la copia de un archivo y si ya la teníamos.
+// Mismo nombre y mismo tamaño = ya la teníamos.
+// Mismo nombre pero otro tamaño = es otra canción: "nombre (2).mp3"
+(File, bool) destinoEnLaApp(Directory carpeta, String nombre, int? tamano) {
   final base = sinExtension(nombre);
   final extension = nombre.substring(base.length); // incluye el punto
   final esLetra = extension.toLowerCase() == '.lrc';
-  final tamano = await elegido.length();
 
   var destino = File('${carpeta.path}/$nombre');
-  // Mismo nombre y mismo tamaño = ya la teníamos.
-  // Mismo nombre pero otro tamaño = es otra canción: "nombre (2).mp3"
   var numero = 2;
   while (!esLetra && destino.existsSync()) {
-    if (destino.lengthSync() == tamano) return destino.path;
+    if (destino.lengthSync() == tamano) return (destino, true);
     destino = File('${carpeta.path}/$base ($numero)$extension');
     numero++;
   }
+  return (destino, false);
+}
+
+Future<String> copiarALaApp(PlatformFile elegido, Directory carpeta) async {
+  final tamano = await elegido.length();
+  final (destino, yaEstaba) = destinoEnLaApp(carpeta, elegido.name, tamano);
+  if (yaEstaba) return destino.path;
 
   // Se copia a un archivo temporal para no dejar canciones a medias
   final parcial = File('${destino.path}.part');
@@ -530,6 +543,7 @@ class Reproductor extends ChangeNotifier {
   bool sonando = false;
   bool termino = false;
   bool leyendoArchivos = false; // true mientras lee la metadata
+  String avanceAgregar = ''; // "Añadiendo 3 de 20" mientras copia
   bool _cargando = false;
 
   Duration posicion = Duration.zero;
@@ -700,23 +714,63 @@ class Reproductor extends ChangeNotifier {
   // ---------- Biblioteca ----------
 
   Future<void> agregarCanciones() async {
+    if (leyendoArchivos) return;
     // Se permite cualquier tipo para poder marcar también los .lrc
     final elegidos = await FilePicker.pickFiles(type: FileType.any);
-    if (elegidos.isEmpty) return;
+    await _copiarYAgregar([
+      for (final f in elegidos)
+        (f.name, (Directory carpeta) => copiarALaApp(f, carpeta)),
+    ]);
+  }
+
+  // Las marcadas en la lista de música del teléfono
+  Future<void> agregarDelTelefono(List<AudioTelefono> elegidas) async {
+    if (leyendoArchivos) return;
+    await _copiarYAgregar([
+      for (final a in elegidas)
+        (
+          a.nombre,
+          (Directory carpeta) async {
+            final (destino, yaEstaba) =
+                destinoEnLaApp(carpeta, a.nombre, a.tamano);
+            if (!yaEstaba) {
+              await canalTelefono.invokeMethod(
+                  'copiar', {'id': a.id, 'destino': destino.path});
+            }
+            return destino.path;
+          },
+        ),
+    ]);
+  }
+
+  // Copia cada archivo por separado: si uno falla, los demás se agregan
+  Future<void> _copiarYAgregar(
+    List<(String, Future<String> Function(Directory))> archivos,
+  ) async {
+    if (archivos.isEmpty) return;
 
     leyendoArchivos = true;
     notifyListeners();
+    final fallidos = <String>[];
     try {
       final carpeta = await carpetaMusica();
       final existentes = biblioteca.map((c) => c.ruta).toSet();
       final rutas = <String>{};
-      for (final f in elegidos) {
-        final extension = f.name.split('.').last.toLowerCase();
-        if (extension == 'lrc') {
-          await copiarALaApp(f, carpeta);
-        } else if (extensionesAudio.contains(extension)) {
-          final ruta = await copiarALaApp(f, carpeta);
-          if (!existentes.contains(ruta)) rutas.add(ruta);
+      var numero = 0;
+      for (final (nombre, copiar) in archivos) {
+        numero++;
+        if (archivos.length > 1) {
+          avanceAgregar = 'Añadiendo $numero de ${archivos.length}';
+          notifyListeners();
+        }
+        final extension = nombre.split('.').last.toLowerCase();
+        final esLetra = extension == 'lrc';
+        if (!esLetra && !extensionesAudio.contains(extension)) continue;
+        try {
+          final ruta = await copiar(carpeta);
+          if (!esLetra && !existentes.contains(ruta)) rutas.add(ruta);
+        } catch (_) {
+          fallidos.add(nombre);
         }
       }
 
@@ -740,6 +794,11 @@ class Reproductor extends ChangeNotifier {
     } catch (e) {
       alError?.call('No se pudieron agregar los archivos: $e');
     }
+    if (fallidos.isNotEmpty) {
+      alError?.call('No se pudieron agregar ${fallidos.length}: '
+          '${fallidos.take(3).join(', ')}');
+    }
+    avanceAgregar = '';
     leyendoArchivos = false;
     notifyListeners();
   }
@@ -2028,7 +2087,9 @@ class PantallaMenu extends StatelessWidget {
                             TarjetaLista(
                               titulo: 'Toda la biblioteca',
                               subtitulo: r.leyendoArchivos
-                                  ? 'Leyendo canciones...'
+                                  ? (r.avanceAgregar.isEmpty
+                                      ? 'Leyendo canciones...'
+                                      : r.avanceAgregar)
                                   : textoCanciones(r.biblioteca.length),
                               mosaico: r.biblioteca,
                               activa: r.listaActivaId == 'biblioteca',
@@ -2274,7 +2335,7 @@ class PantallaLista extends StatelessWidget {
                     : IconButton(
                         tooltip: 'Agregar canciones',
                         icon: const Icon(Icons.add, color: colorAcento),
-                        onPressed: r.agregarCanciones,
+                        onPressed: () => mostrarAgregar(context, r),
                       ),
               const SizedBox(width: 8),
             ],
@@ -2301,7 +2362,7 @@ class PantallaLista extends StatelessWidget {
                               backgroundColor: colorDurazno,
                               foregroundColor: colorFondo,
                             ),
-                            onPressed: r.agregarCanciones,
+                            onPressed: () => mostrarAgregar(context, r),
                             icon: const Icon(Icons.add),
                             label: const Text('Agregar canciones'),
                           ),
