@@ -39,11 +39,14 @@ class MainActivity : AudioServiceActivity() {
     private var metodos: MethodChannel? = null
     private var permisoPendiente: MethodChannel.Result? = null
     private var idNotificacion = 1000
+    private val selector = SelectorMusica(this)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val canal = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CANAL)
         metodos = canal
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xly/telefono")
+            .setMethodCallHandler(selector::atender)
         canal.setMethodCallHandler { call, result ->
             when (call.method) {
                 "iniciar" -> correr(result) { iniciar(); true }
@@ -202,6 +205,7 @@ class MainActivity : AudioServiceActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        selector.alResponderPermiso(requestCode, grantResults)
         if (requestCode == CODIGO_PERMISO_NOTIFICACIONES) {
             permisoPendiente?.success(
                 grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
