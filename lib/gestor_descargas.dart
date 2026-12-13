@@ -1,0 +1,892 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'busqueda.dart';
+import 'etiquetas.dart';
+import 'letras.dart';
+import 'main.dart';
+import 'motor_descargas.dart';
+import 'spotify.dart';
+
+// =============================================================
+//  GESTOR DE DESCARGAS
+//  Guarda una cola de descargas que NO depende de la pantalla:
+//  puedes salir de "Descargar", bloquear el teléfono o abrir otra
+//  app y siguen bajando (un servicio en primer plano lo permite).
+//  Las notificaciones se pueden desactivar en Opciones.
+// =============================================================
+
+// Misma clave que usa la pantalla Descargar y Opciones
+const claveAvisarDescargas = 'descargaAvisar';
+const _claveSimultaneas = 'descargasSimultaneas';
+const maximoSimultaneas = 5;
+
+enum EstadoDescarga {
+  enCola,
+  buscando,
+  descargando,
+  procesando,
+  lista,
+  fallo,
+  cancelada,
+}
+
+// Qué recargar en una tanda de canciones (función "Recargar música")
+class OpcionesRecarga {
+  const OpcionesRecarga({
+    required this.canciones,
+    required this.letra,
+    required this.portada,
+    required this.audio,
+    required this.reemplazarLetrasManuales,
+  });
+
+  final List<Cancion> canciones;
+  final bool letra;
+  final bool portada;
+  final bool audio; // volver a bajar el audio y reemplazar el archivo
+  final bool reemplazarLetrasManuales;
+}
+
+class TareaDescarga {
+  TareaDescarga({
+    required this.id,
+    required this.texto,
+    required this.reproductor,
+    this.formato = 'mp3',
+    this.conLetra = true,
+    this.recarga,
+  }) : titulo = texto;
+
+  final String id;
+  final String texto; // lo que escribió la persona (enlace o "artista - canción")
+  final String formato; // mp3, ogg o flac
+  final bool conLetra;
+  final Reproductor reproductor;
+  final OpcionesRecarga? recarga; // si no es null, es una tanda de "Recargar música"
+
+  EstadoDescarga estado = EstadoDescarga.enCola;
+  String titulo; // lo que se muestra (se corrige al saber la canción real)
+  String mensaje = 'En cola';
+  double progreso = 0; // 0 a 100
+  bool cancelarPedido = false;
+  String? idProceso; // id del yt-dlp que está corriendo ahora (para cancelarlo)
+
+  bool get activa =>
+      estado == EstadoDescarga.enCola ||
+      estado == EstadoDescarga.buscando ||
+      estado == EstadoDescarga.descargando ||
+      estado == EstadoDescarga.procesando;
+
+  bool get sePuedeCancelar =>
+      estado == EstadoDescarga.enCola ||
+      estado == EstadoDescarga.buscando ||
+      estado == EstadoDescarga.descargando;
+
+  bool get conError => estado == EstadoDescarga.fallo;
+}
+
+class _Cancelada implements Exception {}
+
+class GestorDescargas extends ChangeNotifier {
+  GestorDescargas._();
+  static final GestorDescargas instancia = GestorDescargas._();
+
+  final MotorDescargas _motor = MotorDescargas.instancia;
+  final List<TareaDescarga> tareas = [];
+
+  // Cuántas descargas corren a la vez (1 a 5, se elige en la pantalla Descargar)
+  int limite = 3;
+  bool _limiteCargado = false;
+  int _ejecutando = 0;
+
+  bool _servicioActivo = false;
+  int _contador = 0;
+  String _ultimaFirmaServicio = '';
+  // Nombres de archivo ya elegidos por descargas en curso (para no pisarse)
+  final Set<String> _nombresReservados = {};
+
+  bool get hayActivas => tareas.any((t) => t.activa);
+
+  // ---------- pedir y cancelar ----------
+
+  TareaDescarga encolar({
+    required String texto,
+    required String formato,
+    required bool conLetra,
+    required Reproductor reproductor,
+  }) {
+    final tarea = TareaDescarga(
+      id: '${DateTime.now().millisecondsSinceEpoch}_${_contador++}',
+      texto: texto,
+      formato: formato,
+      conLetra: conLetra,
+      reproductor: reproductor,
+    );
+    return _agregar(tarea);
+  }
+
+  // Una tanda de "Recargar música": cuenta como una sola tarea en la cola
+  TareaDescarga encolarRecarga({
+    required OpcionesRecarga opciones,
+    required Reproductor reproductor,
+  }) {
+    final n = opciones.canciones.length;
+    final tarea = TareaDescarga(
+      id: '${DateTime.now().millisecondsSinceEpoch}_${_contador++}',
+      texto: 'Recargar música ($n)',
+      reproductor: reproductor,
+      recarga: opciones,
+    );
+    return _agregar(tarea);
+  }
+
+  TareaDescarga _agregar(TareaDescarga tarea) {
+    tareas.add(tarea);
+    _recortarHistorial();
+    notifyListeners();
+    unawaited(_iniciar());
+    return tarea;
+  }
+
+  void cancelar(TareaDescarga t) {
+    if (!t.sePuedeCancelar) return;
+    t.cancelarPedido = true;
+    if (t.estado == EstadoDescarga.enCola) {
+      t.estado = EstadoDescarga.cancelada;
+      t.mensaje = 'Descarga cancelada';
+      notifyListeners();
+    } else {
+      final proceso = t.idProceso;
+      if (proceso != null) unawaited(_motor.cancelar(proceso));
+      // Si está buscando u ocupada con otra cosa, se revisa al terminar ese paso
+    }
+  }
+
+  void limpiarTerminadas() {
+    tareas.removeWhere((t) => !t.activa);
+    notifyListeners();
+  }
+
+  // Deja como mucho 15 terminadas en la lista
+  void _recortarHistorial() {
+    final terminadas = tareas.where((t) => !t.activa).toList();
+    for (var i = 0; i < terminadas.length - 15; i++) {
+      tareas.remove(terminadas[i]);
+    }
+  }
+
+  // ---------- cuántas a la vez ----------
+
+  Future<void> _cargarLimite() async {
+    final prefs = await SharedPreferences.getInstance();
+    limite = (prefs.getInt(_claveSimultaneas) ?? 3).clamp(1, maximoSimultaneas).toInt();
+    _limiteCargado = true;
+  }
+
+  // La pantalla Descargar lo llama al abrirse para mostrar el valor guardado
+  Future<void> cargarLimite() async {
+    if (_limiteCargado) return;
+    await _cargarLimite();
+    notifyListeners();
+  }
+
+  Future<void> establecerLimite(int n) async {
+    limite = n.clamp(1, maximoSimultaneas).toInt();
+    _limiteCargado = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_claveSimultaneas, limite);
+    _planificar(); // si subió, arranca las que esperaban
+  }
+
+  // ---------- la cola ----------
+
+  Future<void> _iniciar() async {
+    if (!_limiteCargado) await _cargarLimite();
+    _planificar();
+  }
+
+  // Arranca tareas de la cola hasta llenar el límite
+  void _planificar() {
+    while (_ejecutando < limite) {
+      final siguiente =
+          tareas.where((t) => t.estado == EstadoDescarga.enCola).firstOrNull;
+      if (siguiente == null) break;
+      // Se marca ya para que no la vuelva a elegir otra vuelta del ciclo
+      siguiente.estado = EstadoDescarga.buscando;
+      siguiente.mensaje = 'Buscando...';
+      _ejecutando++;
+      unawaited(_correr(siguiente));
+    }
+    notifyListeners();
+  }
+
+  Future<void> _correr(TareaDescarga t) async {
+    try {
+      if (t.recarga != null) {
+        await _ejecutarRecarga(t);
+      } else {
+        await _ejecutar(t);
+      }
+    } finally {
+      _ejecutando--;
+      _planificar();
+      if (_ejecutando == 0 &&
+          !tareas.any((x) => x.estado == EstadoDescarga.enCola)) {
+        await _detenerServicio();
+      }
+    }
+  }
+
+  Future<void> _detenerServicio() async {
+    if (!_servicioActivo) return;
+    _servicioActivo = false;
+    _ultimaFirmaServicio = '';
+    await _motor.servicioDetener();
+  }
+
+  Future<bool> _leerAvisar() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(claveAvisarDescargas) ?? true;
+  }
+
+  void _estado(TareaDescarga t, EstadoDescarga estado, String mensaje) {
+    t.estado = estado;
+    t.mensaje = mensaje;
+    notifyListeners();
+  }
+
+  void _mensaje(TareaDescarga t, String mensaje) {
+    t.mensaje = mensaje;
+    notifyListeners();
+  }
+
+  void _revisarCancelacion(TareaDescarga t) {
+    if (t.cancelarPedido) throw _Cancelada();
+  }
+
+  // Mantiene vivo el servicio en primer plano y su notificación (una sola
+  // para todas las descargas que corren a la vez)
+  Future<void> _mostrarServicio(bool avisar) async {
+    final enCurso = tareas
+        .where((t) => t.activa && t.estado != EstadoDescarga.enCola)
+        .toList();
+    if (enCurso.isEmpty) return;
+    final enCola = tareas.where((t) => t.estado == EstadoDescarga.enCola).length;
+    var texto = enCurso.length == 1
+        ? enCurso.first.titulo
+        : '${enCurso.length} descargas en curso';
+    if (enCola > 0) texto += ' (+$enCola en cola)';
+    final conAvance =
+        enCurso.where((t) => t.estado == EstadoDescarga.descargando).toList();
+    final porcentaje = conAvance.isEmpty
+        ? -1
+        : (conAvance.map((t) => t.progreso).reduce((a, b) => a + b) /
+                conAvance.length)
+            .floor();
+    if (_servicioActivo && !avisar) return; // la notificación mínima no cambia
+    final firma = '$texto|$porcentaje';
+    if (_servicioActivo && firma == _ultimaFirmaServicio) return;
+    _ultimaFirmaServicio = firma;
+    if (!_servicioActivo) {
+      _servicioActivo = true;
+      await _motor.servicioIniciar(
+        titulo: 'Descargando música',
+        texto: texto,
+        progreso: porcentaje,
+        avisar: avisar,
+      );
+    } else {
+      await _motor.servicioActualizar(
+        titulo: 'Descargando música',
+        texto: texto,
+        progreso: porcentaje,
+        avisar: avisar,
+      );
+    }
+  }
+
+  // Busca en YouTube sin que un fallo de una búsqueda tumbe la otra
+  Future<List<InfoDescarga>> _buscarSeguro(
+    String consulta,
+    List<Object> errores,
+  ) async {
+    try {
+      return await _motor.buscar(consulta);
+    } catch (e) {
+      errores.add(e);
+      return const [];
+    }
+  }
+
+  // Busca la versión oficial en YouTube (compartido por descargar y recargar)
+  Future<ResultadoElegido> _buscarOficial({
+    required String consulta,
+    required List<String> artistas,
+    required String? cancion,
+    required int duracionRef,
+    required String textoOriginal,
+  }) async {
+    final errores = <Object>[];
+    // "topic" hace que YouTube muestre primero los canales "Artista - Topic"
+    final listas = await Future.wait([
+      _buscarSeguro('$consulta topic', errores),
+      _buscarSeguro(consulta, errores),
+    ]);
+    final resultados = unirResultados(listas);
+    if (resultados.isEmpty) {
+      if (errores.isNotEmpty) throw errores.first;
+      throw 'No encontré resultados para "$textoOriginal"';
+    }
+    return elegirResultado(
+      resultados,
+      consulta: consulta,
+      artistas: artistas,
+      cancion: cancion,
+      duracionRef: duracionRef,
+    );
+  }
+
+  // ---------- una descarga completa ----------
+
+  Future<void> _ejecutar(TareaDescarga t) async {
+    final avisar = await _leerAvisar();
+    final carpeta = await carpetaMusica();
+    final spotify = Spotify.instancia;
+
+    String? nombre;
+    String? destino;
+    var terminado = false;
+    try {
+      _estado(t, EstadoDescarga.buscando, 'Buscando...');
+      await _mostrarServicio(avisar);
+
+      final enlace = comoEnlace(t.texto);
+      final partes = enlace == null ? separarArtistaCancion(t.texto) : null;
+      final usaSpotify = await spotify.configurado();
+
+      InfoDescarga elegido;
+      PistaSpotify? pista;
+      var oficial = true;
+
+      if (enlace != null) {
+        // ---- enlace pegado: se respeta ese video ----
+        _mensaje(t, 'Leyendo enlace...');
+        final leida = await _motor.info(enlace.toString());
+        _revisarCancelacion(t);
+        elegido = InfoDescarga(
+          titulo: leida.titulo,
+          canal: leida.canal,
+          duracion: leida.duracion,
+          miniatura: leida.miniatura,
+          url: enlace.toString(),
+        );
+        if (usaSpotify) {
+          // Solo se usa Spotify si es claramente la misma canción
+          _mensaje(t, 'Buscando la portada exacta...');
+          final tituloYT = tituloBase(leida.titulo);
+          final dividido = separarArtistaCancion(tituloYT);
+          pista = await spotify.buscarPista(
+            artista: dividido?.artista ?? limpiarArtista(leida.canal),
+            cancion: dividido?.cancion ?? tituloYT,
+            duracionRef: leida.duracion,
+            estricto: true,
+          );
+          _revisarCancelacion(t);
+        }
+      } else {
+        // ---- "artista - canción" o texto libre ----
+        // 1) Spotify dice cuál es la canción exacta (nombre, artistas, duración)
+        if (usaSpotify) {
+          _mensaje(t, 'Buscando en Spotify...');
+          pista = await spotify.buscarPista(
+            artista: partes?.artista,
+            cancion: partes?.cancion,
+            texto: t.texto,
+          );
+          _revisarCancelacion(t);
+        }
+        // 2) Con eso se busca en YouTube y se elige la versión oficial
+        final artistasRef = pista?.artistas ?? [if (partes != null) partes.artista];
+        final cancionRef = pista != null ? tituloBase(pista.titulo) : partes?.cancion;
+        final artistaTexto =
+            artistasRef.isEmpty ? '' : artistaPrincipal(artistasRef.first);
+        final consulta = (artistaTexto.isNotEmpty && cancionRef != null)
+            ? '$artistaTexto $cancionRef'
+            : t.texto;
+
+        _mensaje(t, 'Buscando la versión oficial...');
+        final eleccion = await _buscarOficial(
+          consulta: consulta,
+          artistas: artistasRef,
+          cancion: cancionRef,
+          duracionRef: pista?.duracion ?? 0,
+          textoOriginal: t.texto,
+        );
+        _revisarCancelacion(t);
+        elegido = eleccion.info;
+        oficial = eleccion.oficial;
+      }
+
+      final url = elegido.url;
+      if (url == null) throw 'No se encontró el enlace de la canción';
+
+      // ---- nombre del archivo ----
+      final artistaVideo = limpiarArtista(elegido.canal);
+      final tituloVideo = limpiarTitulo(elegido.titulo);
+      final String nombreBase;
+      if (pista != null) {
+        nombreBase = '${pista.artista} - ${tituloBase(pista.titulo)}';
+      } else if (partes != null) {
+        nombreBase = '${partes.artista} - ${partes.cancion}';
+      } else {
+        nombreBase = (tituloVideo.contains(' - ') || artistaVideo.isEmpty)
+            ? tituloVideo
+            : '$artistaVideo - $tituloVideo';
+      }
+      final base = limpiarNombre(nombreBase);
+      t.titulo = pista != null ? '${pista.artista} - ${pista.titulo}' : base;
+
+      // Si ya existe una canción con ese nombre (en cualquier formato), o otra
+      // descarga lo está usando: "nombre (2)"
+      bool existe(String n) =>
+          _nombresReservados.contains(n.toLowerCase()) ||
+          [...extensionesAudio, 'opus', 'webm']
+              .any((e) => File('${carpeta.path}/$n.$e').existsSync());
+      var nombreLibre = base;
+      var numero = 2;
+      while (existe(nombreLibre)) {
+        nombreLibre = '$base ($numero)';
+        numero++;
+      }
+      nombre = nombreLibre;
+      _nombresReservados.add(nombreLibre.toLowerCase());
+
+      // OGG = Opus dentro de un contenedor Ogg: yt-dlp lo baja como .opus
+      // (sin recodificar) y aquí se renombra a .ogg
+      final formatoYtDlp = t.formato == 'ogg' ? 'opus' : t.formato;
+      final rutaFinal = '${carpeta.path}/$nombreLibre.${t.formato}';
+      destino = rutaFinal;
+
+      // La portada de Spotify se baja mientras se descarga el audio
+      final portadaUrl = pista?.portadaUrl;
+      final Future<Uint8List?> portadaFuturo = portadaUrl != null
+          ? spotify.descargarPortada(portadaUrl)
+          : Future<Uint8List?>.value(null);
+
+      // ---- descargar el audio ----
+      _revisarCancelacion(t);
+      t.progreso = 0;
+      t.idProceso = t.id;
+      _estado(t, EstadoDescarga.descargando, 'Iniciando descarga...');
+      await _mostrarServicio(avisar);
+      _motor.escucharProgreso(t.id, (progreso, eta) {
+        t.progreso = progreso;
+        t.mensaje = progreso >= 100
+            ? 'Procesando audio...'
+            : 'Descargando ${progreso.toStringAsFixed(0)}%'
+                '${eta > 0 ? ' (faltan $eta s)' : ''}';
+        notifyListeners();
+        unawaited(_mostrarServicio(avisar));
+      });
+      await _motor.descargar(
+        id: t.id,
+        url: url,
+        carpeta: carpeta.path,
+        nombre: nombreLibre,
+        formato: formatoYtDlp,
+      );
+      _motor.olvidarProgreso(t.id);
+      t.idProceso = null;
+
+      // ---- terminar el archivo ----
+      _estado(t, EstadoDescarga.procesando, 'Guardando...');
+      if (t.formato == 'ogg') {
+        final opus = File('${carpeta.path}/$nombreLibre.opus');
+        if (opus.existsSync()) await opus.rename(rutaFinal);
+      }
+      if (!File(rutaFinal).existsSync()) {
+        throw 'No se encontró el archivo descargado';
+      }
+
+      // Datos exactos y portada de Spotify dentro del archivo
+      var portadaDeSpotify = false;
+      if (pista != null) {
+        _mensaje(t, 'Poniendo la portada exacta...');
+        final bytes = await portadaFuturo;
+        if (puedeEscribirEtiquetas(rutaFinal)) {
+          final tituloTag = pista.titulo;
+          final artistaTag = pista.artistasJuntos;
+          final albumTag = pista.album;
+          final escrito = await Isolate.run(() => escribirEtiquetas(
+                rutaFinal,
+                titulo: tituloTag,
+                artista: artistaTag,
+                album: albumTag,
+                portada: bytes,
+              ));
+          portadaDeSpotify = escrito && bytes != null;
+        }
+      }
+
+      // Letra sincronizada (con los nombres limpios, no el título crudo del video)
+      var letraEncontrada = false;
+      if (t.conLetra) {
+        _mensaje(t, 'Buscando letra...');
+        try {
+          final leida = (await leerEnSegundoPlano([rutaFinal])).first;
+          final tituloYT = tituloBase(elegido.titulo);
+          final dividido = separarArtistaCancion(tituloYT);
+          final lrc = await buscarLetraSincronizada(
+            titulos: [
+              if (pista != null) pista.titulo,
+              if (partes != null) partes.cancion,
+              dividido?.cancion ?? tituloYT,
+              tituloBase(leida.titulo),
+            ],
+            artistas: [
+              if (pista != null) ...[pista.artista, pista.artistasJuntos],
+              if (partes != null) partes.artista,
+              if (dividido != null) dividido.artista,
+              artistaPrincipal(limpiarArtista(elegido.canal)),
+              artistaPrincipal(leida.artista),
+            ],
+            album: pista?.album ?? '',
+            duracion: pista?.duracion ?? elegido.duracion,
+          );
+          if (lrc != null) {
+            await File('${sinExtension(rutaFinal)}.lrc').writeAsString(lrc);
+            letraEncontrada = true;
+          }
+        } catch (_) {
+          // La letra es opcional: si falla la red, la canción se guarda igual
+        }
+      }
+
+      await t.reproductor.agregarRuta(rutaFinal);
+      terminado = true;
+
+      final notas = <String>[
+        letraEncontrada
+            ? 'con letra sincronizada'
+            : (t.conLetra ? 'no se encontró letra' : 'sin letra'),
+        if (pista != null)
+          portadaDeSpotify
+              ? 'portada de Spotify'
+              : (puedeEscribirEtiquetas(rutaFinal)
+                  ? 'no se pudo poner la portada de Spotify'
+                  : 'OGG no permite cambiar la portada (usa MP3 o FLAC)')
+        else if (usaSpotify)
+          spotify.ultimoError ?? 'sin coincidencia en Spotify: portada de YouTube',
+        if (!oficial) 'no encontré la versión oficial, revisa que sea la correcta',
+      ];
+      _estado(
+        t,
+        EstadoDescarga.lista,
+        'Listo: ${t.titulo}\n${notas.join(' · ')}',
+      );
+      if (avisar) {
+        unawaited(_motor.notificar(titulo: 'Descarga lista', texto: t.titulo));
+      }
+    } on _Cancelada {
+      _estado(t, EstadoDescarga.cancelada, 'Descarga cancelada');
+    } on PlatformException catch (e) {
+      if (e.code == 'cancelado') {
+        _estado(t, EstadoDescarga.cancelada, 'Descarga cancelada');
+      } else {
+        _estado(t, EstadoDescarga.fallo, 'Falló la descarga:\n${resumirError(e)}');
+        if (avisar) {
+          unawaited(_motor.notificar(titulo: 'Falló la descarga', texto: t.titulo));
+        }
+      }
+    } catch (e) {
+      _estado(t, EstadoDescarga.fallo, 'Falló la descarga:\n${resumirError(e)}');
+      if (avisar) {
+        unawaited(_motor.notificar(titulo: 'Falló la descarga', texto: t.titulo));
+      }
+    } finally {
+      _motor.olvidarProgreso(t.id);
+      t.idProceso = null;
+      if (t.activa) {
+        // Por si algo salió por un camino no previsto: nunca dejar la tarea "colgada"
+        _estado(t, EstadoDescarga.fallo, 'Falló la descarga');
+      }
+      if (nombre != null) {
+        _limpiarSobras(carpeta, nombre, conservar: terminado ? destino : null);
+        _nombresReservados.remove(nombre.toLowerCase());
+      }
+    }
+  }
+
+  // ---------- recargar música (letra, portada y, si se quiere, el audio) ----------
+
+  Future<void> _ejecutarRecarga(TareaDescarga t) async {
+    final op = t.recarga!;
+    final avisar = await _leerAvisar();
+    final total = op.canciones.length;
+    var revisadas = 0;
+    var letras = 0, portadas = 0, audios = 0, cambiadas = 0;
+    final sinResultado = <String>[];
+    final conFallo = <String>[];
+    try {
+      t.titulo = 'Recargando música';
+      _estado(t, EstadoDescarga.descargando, 'Preparando...');
+      await _mostrarServicio(avisar);
+      for (var i = 0; i < total; i++) {
+        _revisarCancelacion(t);
+        final c = op.canciones[i];
+        t.progreso = 100 * i / total;
+        t.mensaje = '(${i + 1}/$total) ${c.artista} - ${c.titulo}';
+        notifyListeners();
+        unawaited(_mostrarServicio(avisar));
+        try {
+          final r = await _recargarUna(t, c, op, i, total);
+          if (r.letra) letras++;
+          if (r.portada) portadas++;
+          if (r.audio) audios++;
+          if (r.letra || r.portada || r.audio) {
+            cambiadas++;
+          } else {
+            sinResultado.add(c.titulo);
+          }
+        } on _Cancelada {
+          rethrow;
+        } on PlatformException catch (e) {
+          if (e.code == 'cancelado') throw _Cancelada();
+          conFallo.add(c.titulo);
+        } catch (_) {
+          conFallo.add(c.titulo);
+        }
+        revisadas = i + 1;
+      }
+      t.progreso = 100;
+      final lineas = <String>[
+        'Listo: $cambiadas de $total canciones actualizadas',
+        [
+          if (op.letra) '$letras letras',
+          if (op.portada) '$portadas portadas',
+          if (op.audio) '$audios audios',
+        ].join(' · '),
+        if (sinResultado.isNotEmpty)
+          '${sinResultado.length} sin cambios (no se encontró coincidencia)',
+        if (conFallo.isNotEmpty)
+          '${conFallo.length} fallaron: ${conFallo.take(3).join(', ')}'
+              '${conFallo.length > 3 ? '...' : ''}',
+      ].where((l) => l.isNotEmpty);
+      _estado(t, EstadoDescarga.lista, lineas.join('\n'));
+      if (avisar) {
+        unawaited(_motor.notificar(
+          titulo: 'Recarga terminada',
+          texto: '$cambiadas de $total canciones actualizadas',
+        ));
+      }
+    } on _Cancelada {
+      _estado(
+        t,
+        EstadoDescarga.cancelada,
+        'Recarga cancelada ($revisadas de $total revisadas, $cambiadas actualizadas)',
+      );
+    } catch (e) {
+      _estado(t, EstadoDescarga.fallo, 'Falló la recarga:\n${resumirError(e)}');
+    } finally {
+      t.idProceso = null;
+      if (t.activa) _estado(t, EstadoDescarga.fallo, 'Falló la recarga');
+    }
+  }
+
+  // Recarga una sola canción. Es experimental: busca con el título y el artista
+  // que tenga el archivo, así que puede equivocarse con etiquetas raras.
+  Future<({bool letra, bool portada, bool audio})> _recargarUna(
+    TareaDescarga t,
+    Cancion c,
+    OpcionesRecarga op,
+    int indice,
+    int total,
+  ) async {
+    final spotify = Spotify.instancia;
+    final ruta = c.ruta;
+    final datos = _datosDeCancion(c);
+    final duracionArchivo = await Isolate.run(() => duracionDeArchivo(ruta));
+
+    // 1) Spotify: la canción exacta (para portada, letra y para elegir el audio)
+    PistaSpotify? pista;
+    if (await spotify.configurado()) {
+      pista = await spotify.buscarPista(
+        artista: datos.artista.isEmpty ? null : datos.artista,
+        cancion: datos.artista.isEmpty ? null : datos.cancion,
+        texto: datos.artista.isEmpty ? datos.cancion : null,
+        duracionRef: duracionArchivo,
+      );
+    }
+    _revisarCancelacion(t);
+
+    // 2) Audio (opcional): se baja aparte y solo reemplaza al original si salió bien
+    var audioNuevo = false;
+    if (op.audio) {
+      final artistasRef = pista?.artistas ??
+          [if (datos.artista.isNotEmpty) datos.artista];
+      final cancionRef = pista != null ? tituloBase(pista.titulo) : datos.cancion;
+      final consulta = artistasRef.isEmpty
+          ? cancionRef
+          : '${artistaPrincipal(artistasRef.first)} $cancionRef';
+      final eleccion = await _buscarOficial(
+        consulta: consulta,
+        artistas: artistasRef,
+        cancion: cancionRef,
+        duracionRef: pista?.duracion ?? duracionArchivo,
+        textoOriginal: consulta,
+      );
+      _revisarCancelacion(t);
+      final url = eleccion.info.url;
+      // Si no hay una versión segura se deja el audio como está
+      if (url != null && eleccion.puntos >= 60) {
+        audioNuevo = await _reemplazarAudio(t, ruta, url, indice, total);
+      }
+    }
+    _revisarCancelacion(t);
+
+    // 3) Portada (y datos exactos si el audio es nuevo) dentro del archivo
+    var portadaNueva = false;
+    final portadaUrl = pista?.portadaUrl;
+    if (pista != null && (op.portada || audioNuevo) && puedeEscribirEtiquetas(ruta)) {
+      final Uint8List? bytes = (op.portada && portadaUrl != null)
+          ? await spotify.descargarPortada(portadaUrl)
+          : null;
+      final tituloTag = audioNuevo ? pista.titulo : null;
+      final artistaTag = audioNuevo ? pista.artistasJuntos : null;
+      final albumTag = audioNuevo ? pista.album : null;
+      final escrito = await Isolate.run(() => escribirEtiquetas(
+            ruta,
+            titulo: tituloTag,
+            artista: artistaTag,
+            album: albumTag,
+            portada: bytes,
+          ));
+      portadaNueva = escrito && bytes != null;
+    }
+    _revisarCancelacion(t);
+
+    // 4) Letra sincronizada
+    var letraNueva = false;
+    if (op.letra) {
+      final esManual = t.reproductor.tieneLetraManual(ruta);
+      if (!esManual || op.reemplazarLetrasManuales) {
+        final duracion = pista?.duracion ?? duracionArchivo;
+        final lrc = await buscarLetraSincronizada(
+          titulos: [
+            if (pista != null) pista.titulo,
+            datos.cancion,
+            tituloBase(c.titulo),
+          ],
+          artistas: [
+            if (pista != null) ...[pista.artista, pista.artistasJuntos],
+            if (datos.artista.isNotEmpty) datos.artista,
+            artistaPrincipal(c.artista),
+          ],
+          album: pista?.album ?? c.album,
+          duracion: duracion,
+        );
+        if (lrc != null) {
+          await File('${sinExtension(ruta)}.lrc').writeAsString(lrc);
+          letraNueva = true;
+        }
+      }
+    }
+
+    if (letraNueva || portadaNueva || audioNuevo) {
+      await t.reproductor.recargarArchivo(ruta);
+    }
+    return (letra: letraNueva, portada: portadaNueva, audio: audioNuevo);
+  }
+
+  // Baja el audio con otro nombre y, solo si salió bien, reemplaza al archivo.
+  // Mantiene el mismo formato que ya tenía la canción.
+  Future<bool> _reemplazarAudio(
+    TareaDescarga t,
+    String ruta,
+    String url,
+    int indice,
+    int total,
+  ) async {
+    final carpeta = File(ruta).parent;
+    final extension = ruta.substring(ruta.lastIndexOf('.') + 1).toLowerCase();
+    final formatoYtDlp = extension == 'ogg' ? 'opus' : extension;
+    final temporal = '__recarga_${t.id}_$indice';
+    final proceso = '${t.id}_$indice';
+    t.idProceso = proceso;
+    _motor.escucharProgreso(proceso, (progreso, eta) {
+      t.mensaje = '(${indice + 1}/$total) Bajando audio ${progreso.floor()}%';
+      notifyListeners();
+    });
+    try {
+      await _motor.descargar(
+        id: proceso,
+        url: url,
+        carpeta: carpeta.path,
+        nombre: temporal,
+        formato: formatoYtDlp,
+      );
+      if (extension == 'ogg') {
+        final opus = File('${carpeta.path}/$temporal.opus');
+        if (opus.existsSync()) await opus.rename('${carpeta.path}/$temporal.ogg');
+      }
+      final nuevo = File('${carpeta.path}/$temporal.$extension');
+      if (nuevo.existsSync() && nuevo.lengthSync() > 10000) {
+        await nuevo.rename(ruta); // reemplaza al original
+        return true;
+      }
+      return false;
+    } finally {
+      _motor.olvidarProgreso(proceso);
+      t.idProceso = null;
+      _limpiarSobras(carpeta, temporal);
+    }
+  }
+
+  // Artista y título "de verdad" de una canción de la biblioteca, aunque las
+  // etiquetas sean viejas o estén mal ("Artista - Canción (Sub Español)", etc.)
+  ({String artista, String cancion}) _datosDeCancion(Cancion c) {
+    final titulo = tituloBase(c.titulo);
+    final desconocido =
+        c.artista.trim().isEmpty || c.artista == 'Artista desconocido';
+    var dividido = separarArtistaCancion(titulo);
+    if (dividido == null && desconocido) {
+      final archivo = c.ruta.split(RegExp(r'[\\/]')).last;
+      dividido = separarArtistaCancion(sinExtension(archivo));
+    }
+    if (dividido != null) {
+      final mismoArtista = !desconocido &&
+          normalizar(dividido.artista) == normalizar(artistaPrincipal(c.artista));
+      if (desconocido || mismoArtista) {
+        return (artista: dividido.artista, cancion: tituloBase(dividido.cancion));
+      }
+    }
+    return (
+      artista: desconocido ? '' : artistaPrincipal(c.artista),
+      cancion: titulo,
+    );
+  }
+
+  // Borra archivos a medias o la miniatura suelta que dejó yt-dlp
+  void _limpiarSobras(Directory carpeta, String nombre, {String? conservar}) {
+    try {
+      for (final f in carpeta.listSync()) {
+        if (f is! File) continue;
+        final archivo = f.uri.pathSegments.last;
+        if (!archivo.startsWith('$nombre.')) continue;
+        if (f.path == conservar) continue;
+        if (conservar != null && f.path == '${sinExtension(conservar)}.lrc') {
+          continue;
+        }
+        f.deleteSync();
+      }
+    } catch (_) {}
+  }
+}

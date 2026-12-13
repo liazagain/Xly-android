@@ -1,24 +1,22 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'gestor_descargas.dart';
 import 'main.dart';
+import 'motor_descargas.dart';
+import 'spotify.dart';
 
 // =============================================================
-//  DESCARGAR MÚSICA (yt-dlp corre dentro del teléfono)
-//  Kotlin (MainActivity.kt) ejecuta yt-dlp; aquí solo se le pide
-//  por el canal "xly/descargas" y se muestra el avance.
+//  DESCARGAR MÚSICA (pantalla)
+//  Las descargas viven en GestorDescargas (gestor_descargas.dart):
+//  aquí solo se piden y se ve cómo van. Puedes salir de esta
+//  pantalla y seguir usando Xly mientras bajan.
 // =============================================================
 
-const _canal = MethodChannel('xly/descargas');
 const _claveAviso = 'avisoDescargasAceptado';
 const _claveFormato = 'descargaFormato';
 const _claveLetra = 'descargaLetra';
-const _claveAvisar = 'descargaAvisar';
 
 const textoAviso =
     'Xly es un reproductor de música. Esta función sirve para guardar música '
@@ -29,322 +27,6 @@ const textoAviso =
     'Descargar contenido protegido sin autorización puede ir contra los '
     'términos de YouTube y contra las leyes de tu país.\n\n'
     'Tú eres responsable de lo que descargas.';
-
-class InfoDescarga {
-  const InfoDescarga({
-    required this.titulo,
-    required this.canal,
-    required this.duracion,
-    required this.miniatura,
-    this.url,
-  });
-
-  final String titulo;
-  final String canal;
-  final int duracion; // segundos
-  final String? miniatura;
-  final String? url; // enlace exacto del video (lo da la búsqueda)
-}
-
-// Habla con Kotlin. Una sola instancia para toda la app.
-class MotorDescargas {
-  MotorDescargas._() {
-    _canal.setMethodCallHandler((llamada) async {
-      if (llamada.method == 'progreso') {
-        final datos = Map<String, dynamic>.from(llamada.arguments as Map);
-        alProgreso?.call(
-          (datos['progreso'] as num).toDouble(),
-          (datos['eta'] as num).toInt(),
-        );
-      }
-    });
-  }
-
-  static final MotorDescargas instancia = MotorDescargas._();
-
-  // La pantalla pone aquí qué hacer con el avance (porcentaje, segundos restantes)
-  void Function(double progreso, int eta)? alProgreso;
-
-  Future<void> iniciar() async {
-    await _canal.invokeMethod('iniciar');
-  }
-
-  Future<InfoDescarga> info(String url) async {
-    await iniciar();
-    final datos = Map<String, dynamic>.from(
-      await _canal.invokeMethod('info', {'url': url}) as Map,
-    );
-    return InfoDescarga(
-      titulo: (datos['titulo'] as String?) ?? '',
-      canal: (datos['canal'] as String?) ?? '',
-      duracion: (datos['duracion'] as num?)?.toInt() ?? 0,
-      miniatura: datos['miniatura'] as String?,
-    );
-  }
-
-  // Busca en YouTube con texto libre (hasta 8 resultados)
-  Future<List<InfoDescarga>> buscar(String consulta) async {
-    await iniciar();
-    final lista = await _canal.invokeMethod('buscar', {'consulta': consulta}) as List;
-    return [
-      for (final item in lista)
-        () {
-          final datos = Map<String, dynamic>.from(item as Map);
-          return InfoDescarga(
-            titulo: (datos['titulo'] as String?) ?? '',
-            canal: (datos['canal'] as String?) ?? '',
-            duracion: (datos['duracion'] as num?)?.toInt() ?? 0,
-            miniatura: datos['miniatura'] as String?,
-            url: datos['url'] as String?,
-          );
-        }(),
-    ];
-  }
-
-  // true = hay permiso para mostrar notificaciones (lo pide si hace falta)
-  Future<bool> permisoNotificaciones() async {
-    try {
-      return (await _canal.invokeMethod('permisoNotificaciones')) == true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<void> notificar({required String titulo, required String texto}) async {
-    try {
-      await _canal.invokeMethod('notificar', {'titulo': titulo, 'texto': texto});
-    } catch (_) {
-      // el aviso es opcional
-    }
-  }
-
-  Future<void> descargar({
-    required String id,
-    required String url,
-    required String carpeta,
-    required String nombre,
-    required String formato,
-  }) async {
-    await iniciar();
-    await _canal.invokeMethod('descargar', {
-      'id': id,
-      'url': url,
-      'carpeta': carpeta,
-      'nombre': nombre,
-      'formato': formato,
-    });
-  }
-
-  Future<void> cancelar(String id) => _canal.invokeMethod('cancelar', {'id': id});
-
-  // "DONE" = se actualizó, "ALREADY_UP_TO_DATE" = ya estaba al día
-  Future<String> actualizar() async =>
-      (await _canal.invokeMethod('actualizar')) as String;
-
-  Future<String> version() async =>
-      ((await _canal.invokeMethod('version')) as String?) ?? '';
-}
-
-// =============================================================
-//  AYUDAS DE TEXTO
-// =============================================================
-
-// Quita "(Official Video)", "[Lyrics]", etc.
-final _ruidoTitulo = RegExp(
-  r'\s*[\(\[][^\)\]]*\b(official|oficial|lyrics?|letra|v[ií]deo|audio|visuali[sz]er)\b[^\)\]]*[\)\]]',
-  caseSensitive: false,
-);
-
-String limpiarTitulo(String titulo) {
-  final limpio = titulo.replaceAll(_ruidoTitulo, '').trim();
-  return limpio.isEmpty ? titulo.trim() : limpio;
-}
-
-// "Artista - Topic" (canales automáticos de YouTube Music) -> "Artista"
-String limpiarArtista(String canal) =>
-    canal.replaceAll(RegExp(r'\s*-\s*Topic$', caseSensitive: false), '').trim();
-
-// Nombre seguro para un archivo de Android
-String limpiarNombre(String nombre) {
-  var n = nombre
-      .replaceAll(RegExp(r'[<>:"/\\|?*%\x00-\x1F]'), '')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
-  n = n.replaceAll(RegExp(r'^\.+|\.+$'), '').trim();
-  if (n.length > 120) n = n.substring(0, 120).trim();
-  return n.isEmpty ? 'cancion' : n;
-}
-
-// Muestra solo lo útil de un error de yt-dlp (suele traer mucho texto)
-String resumirError(Object e) {
-  var texto = e is PlatformException ? (e.message ?? e.toString()) : e.toString();
-  final lineas = texto
-      .split('\n')
-      .map((l) => l.trim())
-      .where((l) => l.isNotEmpty)
-      .toList();
-  final conError = lineas.where((l) => l.startsWith('ERROR')).toList();
-  texto = conError.isNotEmpty ? conError.last : (lineas.isEmpty ? texto : lineas.last);
-  return texto.length > 300 ? '${texto.substring(0, 300)}...' : texto;
-}
-
-// =============================================================
-//  BUSCAR POR TEXTO: "Artista - Canción"
-// =============================================================
-
-// "Artista - Canción" -> (artista, canción). Si no tiene guion, null.
-({String artista, String cancion})? separarArtistaCancion(String texto) {
-  final partes = texto.replaceAll(RegExp(r'\s[–—]\s'), ' - ').split(' - ');
-  if (partes.length < 2) return null;
-  final artista = partes.first.trim();
-  final cancion = partes.sublist(1).join(' - ').trim();
-  if (artista.isEmpty || cancion.isEmpty) return null;
-  return (artista: artista, cancion: cancion);
-}
-
-// Devuelve el enlace si el texto lo es; null si es una búsqueda por nombre
-Uri? comoEnlace(String texto) {
-  var t = texto.trim();
-  if (t.isEmpty || t.contains(RegExp(r'\s'))) return null;
-  if (!t.contains('://')) {
-    final conocido = RegExp(
-      r'^(www\.|m\.|music\.)?(youtube\.com|youtu\.be|soundcloud\.com|bandcamp\.com)',
-      caseSensitive: false,
-    );
-    if (!conocido.hasMatch(t)) return null;
-    t = 'https://$t';
-  }
-  final uri = Uri.tryParse(t);
-  if (uri == null || !uri.hasScheme || !uri.host.contains('.')) return null;
-  return uri;
-}
-
-// Minúsculas, sin tildes ni signos, para comparar textos
-String _normalizar(String texto) {
-  const con = 'áàäâãéèëêíìïîóòöôõúùüûñç';
-  const sin = 'aaaaaeeeeiiiiooooouuuunc';
-  var r = texto.toLowerCase();
-  for (var i = 0; i < con.length; i++) {
-    r = r.replaceAll(con[i], sin[i]);
-  }
-  return r.replaceAll(RegExp(r'[^a-z0-9 ]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
-}
-
-// Elige el resultado que más se parece a lo que se pidió.
-// Prefiere los canales "Artista - Topic" (audio oficial limpio) y evita
-// en vivo, covers, remixes, karaoke y videos larguísimos.
-InfoDescarga elegirResultado(
-  List<InfoDescarga> resultados, {
-  required String consulta,
-  String? artista,
-  String? cancion,
-}) {
-  final nConsulta = _normalizar(consulta);
-  final nArtista = _normalizar(artista ?? '');
-  final nCancion = _normalizar(cancion ?? '');
-  const evitar = [
-    'live', 'en vivo', 'cover', 'karaoke', 'instrumental', 'remix',
-    'reaction', 'sped up', 'slowed', 'nightcore', 'tutorial', 'lesson',
-    '8d', 'reverb', 'mashup',
-  ];
-
-  var mejor = resultados.first;
-  var mejorPuntaje = -1 << 30;
-  for (var i = 0; i < resultados.length; i++) {
-    final r = resultados[i];
-    final titulo = _normalizar(r.titulo);
-    final canal = _normalizar(r.canal);
-    var puntos = -2 * i; // YouTube ya los ordena por relevancia
-
-    if (canal.endsWith(' topic') || canal == 'topic') puntos += 40;
-    if (nCancion.isNotEmpty && nArtista.isNotEmpty) {
-      if (titulo.contains(nCancion)) puntos += 30;
-      if (titulo.contains(nArtista) || canal.contains(nArtista)) puntos += 25;
-    } else {
-      for (final palabra in nConsulta.split(' ')) {
-        if (palabra.length > 1 && (titulo.contains(palabra) || canal.contains(palabra))) {
-          puntos += 6;
-        }
-      }
-    }
-    if (RegExp(r'\b(official audio|audio oficial)\b').hasMatch(titulo)) puntos += 8;
-    for (final mala in evitar) {
-      if (RegExp('\\b$mala\\b').hasMatch(titulo) && !nConsulta.contains(mala)) {
-        puntos -= 35;
-      }
-    }
-    if (r.duracion > 900) puntos -= 40; // recopilaciones y mezclas
-    if (r.duracion > 0 && r.duracion < 30) puntos -= 30;
-
-    if (puntos > mejorPuntaje) {
-      mejorPuntaje = puntos;
-      mejor = r;
-    }
-  }
-  return mejor;
-}
-
-// =============================================================
-//  LETRAS SINCRONIZADAS (LRCLIB: gratis, sin cuenta)
-//  https://lrclib.net
-// =============================================================
-
-// Devuelve el texto .lrc o null si no encontró una letra que coincida
-Future<String?> buscarLetraSincronizada({
-  required String titulo,
-  required String artista,
-  required int duracion, // segundos del audio (0 = no se sabe)
-}) async {
-  final cliente = http.Client();
-  try {
-    Future<List<dynamic>> buscar(Map<String, String> consulta) async {
-      final respuesta = await cliente.get(
-        Uri.https('lrclib.net', '/api/search', consulta),
-        headers: {
-          // LRCLIB pide identificar la app
-          'User-Agent': 'Xly (https://github.com/liazagain/Xly-android)',
-        },
-      ).timeout(const Duration(seconds: 10));
-      if (respuesta.statusCode != 200) return const [];
-      return jsonDecode(utf8.decode(respuesta.bodyBytes)) as List<dynamic>;
-    }
-
-    final limpio = limpiarTitulo(titulo);
-    final sinArtista = artista.isEmpty || artista == 'Artista desconocido';
-
-    var resultados = await buscar({
-      'track_name': limpio,
-      if (!sinArtista) 'artist_name': artista,
-    });
-    if (!resultados.any((r) => _tieneSincronizada(r))) {
-      resultados = await buscar({'q': sinArtista ? limpio : '$artista $limpio'});
-    }
-
-    // Se elige la que dure casi lo mismo que tu archivo (±5 s),
-    // para que las líneas no queden desfasadas.
-    Map<String, dynamic>? mejor;
-    var mejorDiferencia = 1 << 30;
-    for (final r in resultados) {
-      if (!_tieneSincronizada(r)) continue;
-      final datos = r as Map<String, dynamic>;
-      final duraLetra = (datos['duration'] as num?)?.round() ?? 0;
-      final diferencia = (duracion > 0 && duraLetra > 0)
-          ? (duraLetra - duracion).abs()
-          : 0;
-      if (duracion > 0 && duraLetra > 0 && diferencia > 5) continue;
-      if (diferencia < mejorDiferencia) {
-        mejor = datos;
-        mejorDiferencia = diferencia;
-      }
-    }
-    return mejor?['syncedLyrics'] as String?;
-  } finally {
-    cliente.close();
-  }
-}
-
-bool _tieneSincronizada(dynamic r) =>
-    r is Map && (r['syncedLyrics'] as String?)?.trim().isNotEmpty == true;
 
 // =============================================================
 //  AVISO (se muestra la primera vez que se abre Descargar)
@@ -383,10 +65,254 @@ Future<bool> confirmarAviso(BuildContext context) async {
 }
 
 // =============================================================
-//  PANTALLA
+//  OPCIONES: notificaciones de descargas
 // =============================================================
 
-enum _Fase { preparando, libre, buscando, descargando }
+// Interruptor para el panel de Opciones
+class InterruptorAvisos extends StatefulWidget {
+  const InterruptorAvisos({super.key});
+
+  @override
+  State<InterruptorAvisos> createState() => _InterruptorAvisosState();
+}
+
+class _InterruptorAvisosState extends State<InterruptorAvisos> {
+  bool _activo = true;
+  String _problema = '';
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) {
+        setState(() => _activo = prefs.getBool(claveAvisarDescargas) ?? true);
+      }
+    });
+  }
+
+  Future<void> _cambiar(bool valor) async {
+    if (valor) {
+      // Para activarlo hace falta el permiso de notificaciones
+      final permitido = await MotorDescargas.instancia.permisoNotificaciones();
+      if (!permitido) {
+        if (mounted) {
+          setState(() => _problema =
+              'Sin permiso de notificaciones. Actívalo en los ajustes de Android para Xly');
+        }
+        return;
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(claveAvisarDescargas, valor);
+    if (mounted) {
+      setState(() {
+        _activo = valor;
+        _problema = '';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      activeThumbColor: colorAcento,
+      title: const Text('Notificaciones de descargas',
+          style: TextStyle(color: colorTexto)),
+      subtitle: Text(
+        _problema.isNotEmpty
+            ? _problema
+            : _activo
+                ? 'Muestra el avance y avisa al terminar'
+                : 'Sin avisos. Las descargas siguen en segundo plano con una '
+                    'notificación mínima que Android exige',
+        style: TextStyle(
+          color: _problema.isNotEmpty ? colorFavorito : colorTextoSuave,
+        ),
+      ),
+      value: _activo,
+      onChanged: _cambiar,
+    );
+  }
+}
+
+// =============================================================
+//  OPCIONES: Spotify (datos y portada exactos)
+// =============================================================
+
+class OpcionSpotify extends StatefulWidget {
+  const OpcionSpotify({super.key});
+
+  @override
+  State<OpcionSpotify> createState() => _OpcionSpotifyState();
+}
+
+class _OpcionSpotifyState extends State<OpcionSpotify> {
+  bool _listo = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _recargar();
+  }
+
+  Future<void> _recargar() async {
+    final listo = await Spotify.instancia.configurado();
+    if (mounted) setState(() => _listo = listo);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.album_outlined, color: colorTextoSuave),
+      title: const Text('Spotify (portada y datos exactos)',
+          style: TextStyle(color: colorTexto)),
+      subtitle: Text(
+        _listo
+            ? 'Configurado: las descargas usan la portada de Spotify'
+            : 'Sin configurar: toca para poner tu Client ID y Client Secret',
+        style: const TextStyle(color: colorTextoSuave),
+      ),
+      onTap: () async {
+        await mostrarConfigSpotify(context);
+        await _recargar();
+      },
+    );
+  }
+}
+
+Future<void> mostrarConfigSpotify(BuildContext context) async {
+  final spotify = Spotify.instancia;
+  final actual = await spotify.credenciales();
+  final id = TextEditingController(text: actual?.id ?? '');
+  final secreto = TextEditingController(text: actual?.secreto ?? '');
+  if (!context.mounted) return;
+
+  var probando = false;
+  var resultado = '';
+  var resultadoEsError = false;
+
+  InputDecoration campo(String texto) => InputDecoration(
+        labelText: texto,
+        labelStyle: const TextStyle(color: colorTextoSuave),
+        filled: true,
+        fillColor: colorFondo,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
+        ),
+      );
+
+  await showDialog<void>(
+    context: context,
+    builder: (dialogo) => StatefulBuilder(
+      builder: (dialogo, setDialogo) => AlertDialog(
+        backgroundColor: colorBoton,
+        title: const Text('Spotify', style: TextStyle(color: colorTexto)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Xly usa Spotify para saber el nombre, el álbum y la portada '
+                'exactos de cada canción. Crea una app en '
+                'developer.spotify.com/dashboard y copia su Client ID y su '
+                'Client Secret. Se guardan solo en este teléfono.',
+                style: TextStyle(color: colorTextoSuave, fontSize: 14),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: id,
+                style: const TextStyle(color: colorTexto),
+                autocorrect: false,
+                decoration: campo('Client ID'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: secreto,
+                style: const TextStyle(color: colorTexto),
+                autocorrect: false,
+                obscureText: true,
+                decoration: campo('Client Secret'),
+              ),
+              if (probando || resultado.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  probando ? 'Probando...' : resultado,
+                  style: TextStyle(
+                    color: resultadoEsError ? colorFavorito : colorAcento,
+                    fontSize: 14,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          if (actual != null)
+            TextButton(
+              onPressed: probando
+                  ? null
+                  : () async {
+                      await spotify.guardarCredenciales('', '');
+                      if (dialogo.mounted) Navigator.pop(dialogo);
+                    },
+              child: const Text('Borrar',
+                  style: TextStyle(color: colorFavorito)),
+            ),
+          TextButton(
+            onPressed: probando ? null : () => Navigator.pop(dialogo),
+            child: const Text('Cerrar'),
+          ),
+          TextButton(
+            onPressed: probando
+                ? null
+                : () async {
+                    setDialogo(() {
+                      probando = true;
+                      resultado = '';
+                    });
+                    await spotify.guardarCredenciales(id.text, secreto.text);
+                    String mensaje;
+                    var error = false;
+                    if (!await spotify.configurado()) {
+                      mensaje = 'Se borraron las claves';
+                    } else {
+                      // Prueba real: busca una canción conocida
+                      final pista = await spotify.buscarPista(
+                        artista: 'Queen',
+                        cancion: 'Bohemian Rhapsody',
+                      );
+                      if (pista != null) {
+                        mensaje = 'Funciona: encontró "${pista.titulo}"';
+                      } else {
+                        error = true;
+                        mensaje = spotify.ultimoError ??
+                            'No se pudo probar. Revisa las claves';
+                      }
+                    }
+                    if (dialogo.mounted) {
+                      setDialogo(() {
+                        probando = false;
+                        resultado = mensaje;
+                        resultadoEsError = error;
+                      });
+                    }
+                  },
+            child: const Text('Guardar y probar',
+                style: TextStyle(color: colorAcento)),
+          ),
+        ],
+      ),
+    ),
+  );
+  id.dispose();
+  secreto.dispose();
+}
+
+// =============================================================
+//  PANTALLA
+// =============================================================
 
 class PantallaDescargar extends StatefulWidget {
   const PantallaDescargar({super.key, required this.reproductor});
@@ -400,16 +326,15 @@ class PantallaDescargar extends StatefulWidget {
 class _PantallaDescargarState extends State<PantallaDescargar> {
   final _enlace = TextEditingController();
   final _motor = MotorDescargas.instancia;
+  final _gestor = GestorDescargas.instancia;
 
-  _Fase _fase = _Fase.preparando;
+  bool _preparando = true;
   String _formato = 'mp3'; // mp3, ogg o flac
   bool _conLetra = true;
   bool _avisar = true;
-  double _progreso = 0;
+  bool _spotifyListo = true; // se confirma al abrir
   String _mensaje = '';
-  String _etiqueta = ''; // "Artista - Título" de lo que se está bajando
   bool _mensajeEsError = false;
-  String? _idActual;
   String _versionYtDlp = '';
 
   void _poner(VoidCallback cambio) {
@@ -419,24 +344,16 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
   @override
   void initState() {
     super.initState();
-    _motor.alProgreso = (progreso, eta) {
-      _poner(() {
-        _progreso = progreso;
-        _mensajeEsError = false;
-        final avance = progreso >= 100
-            ? 'Procesando audio y portada...'
-            : 'Descargando ${progreso.toStringAsFixed(0)}%'
-                '${eta > 0 ? ' (faltan $eta s)' : ''}';
-        _mensaje = _etiqueta.isEmpty ? avance : '$avance\n$_etiqueta';
-      });
-    };
     _cargarPreferencias();
+    _gestor.cargarLimite();
+    Spotify.instancia.configurado().then((listo) {
+      _poner(() => _spotifyListo = listo);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _arrancar());
   }
 
   @override
   void dispose() {
-    _motor.alProgreso = null;
     _enlace.dispose();
     super.dispose();
   }
@@ -451,7 +368,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
         _formato = guardado;
       }
       _conLetra = prefs.getBool(_claveLetra) ?? true;
-      _avisar = prefs.getBool(_claveAvisar) ?? true;
+      _avisar = prefs.getBool(claveAvisarDescargas) ?? true;
     });
   }
 
@@ -459,7 +376,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_claveFormato, _formato);
     await prefs.setBool(_claveLetra, _conLetra);
-    await prefs.setBool(_claveAvisar, _avisar);
+    await prefs.setBool(claveAvisarDescargas, _avisar);
   }
 
   void _elegirFormato(String formato) {
@@ -511,13 +428,13 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
       await _motor.iniciar();
       final version = await _motor.version();
       _poner(() {
-        _fase = _Fase.libre;
+        _preparando = false;
         _mensaje = '';
         _versionYtDlp = version;
       });
     } catch (e) {
       _poner(() {
-        _fase = _Fase.libre;
+        _preparando = false;
         _mensajeEsError = true;
         _mensaje = 'No se pudo preparar yt-dlp:\n${resumirError(e)}';
       });
@@ -532,210 +449,32 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
 
   // ---------- descargar ----------
 
-  void _error(String texto) {
-    _poner(() {
-      _fase = _Fase.libre;
-      _mensajeEsError = true;
-      _mensaje = texto;
-    });
-  }
-
-  // Busca "Artista - Canción" en YouTube y elige el mejor resultado
-  Future<InfoDescarga> _buscarMejor(
-    String texto,
-    ({String artista, String cancion})? partes,
-  ) async {
-    final consulta = partes != null ? '${partes.artista} ${partes.cancion}' : texto;
-    final resultados = await _motor.buscar(consulta);
-    if (resultados.isEmpty) throw 'No encontré resultados para "$texto"';
-    return elegirResultado(
-      resultados,
-      consulta: consulta,
-      artista: partes?.artista,
-      cancion: partes?.cancion,
-    );
-  }
-
   Future<void> _descargar() async {
     final texto = _enlace.text.trim();
     if (texto.isEmpty) {
-      _error('Escribe un enlace o "artista - canción"');
+      _poner(() {
+        _mensajeEsError = true;
+        _mensaje = 'Escribe un enlace o "artista - canción"';
+      });
       return;
     }
     FocusScope.of(context).unfocus();
 
-    final enlace = comoEnlace(texto);
-    final partes = enlace == null ? separarArtistaCancion(texto) : null;
-
-    _poner(() {
-      _fase = _Fase.buscando;
-      _progreso = 0;
-      _etiqueta = '';
-      _mensajeEsError = false;
-      _mensaje = enlace != null ? 'Leyendo enlace...' : 'Buscando "$texto"...';
-    });
-
     // Si el aviso está activado, se pide el permiso antes de empezar
     if (_avisar) await _motor.permisoNotificaciones();
+    if (!mounted) return;
 
-    final InfoDescarga info;
-    try {
-      info = enlace != null
-          ? await _motor.info(enlace.toString())
-          : await _buscarMejor(texto, partes);
-    } catch (e) {
-      _error(enlace != null
-          ? 'No se pudo leer el enlace:\n${resumirError(e)}'
-          : 'No se pudo buscar:\n${resumirError(e)}');
-      return;
-    }
-    final url = info.url ?? enlace?.toString();
-    if (url == null) {
-      _error('No se encontró el enlace de la canción');
-      return;
-    }
-
-    final carpeta = await carpetaMusica();
-    final artista = limpiarArtista(info.canal);
-    final titulo = limpiarTitulo(info.titulo);
-    // Si lo escribiste como "Artista - Canción", el archivo se llama así.
-    // Si no, se usa el título del video (con el artista delante si falta).
-    final base = limpiarNombre(
-      partes != null
-          ? '${partes.artista} - ${partes.cancion}'
-          : (titulo.contains(' - ') || artista.isEmpty
-              ? titulo
-              : '$artista - $titulo'),
+    _gestor.encolar(
+      texto: texto,
+      formato: _formato,
+      conLetra: _conLetra,
+      reproductor: widget.reproductor,
     );
-
-    // Si ya existe una canción con ese nombre (en cualquier formato): "nombre (2)"
-    bool existe(String n) => [...extensionesAudio, 'opus', 'webm']
-        .any((e) => File('${carpeta.path}/$n.$e').existsSync());
-    var nombre = base;
-    var numero = 2;
-    while (existe(nombre)) {
-      nombre = '$base ($numero)';
-      numero++;
-    }
-
-    // OGG = Opus dentro de un contenedor Ogg: yt-dlp lo baja como .opus
-    // (sin recodificar) y aquí se renombra a .ogg
-    final formatoYtDlp = _formato == 'ogg' ? 'opus' : _formato;
-    final destino = '${carpeta.path}/$nombre.$_formato';
-    final id = DateTime.now().millisecondsSinceEpoch.toString();
-
+    _enlace.clear();
     _poner(() {
-      _fase = _Fase.descargando;
-      _idActual = id;
-      _progreso = 0;
-      _etiqueta = info.titulo;
       _mensajeEsError = false;
-      _mensaje = 'Iniciando descarga...\n${info.titulo}';
+      _mensaje = '';
     });
-
-    var terminado = false;
-    try {
-      await _motor.descargar(
-        id: id,
-        url: url,
-        carpeta: carpeta.path,
-        nombre: nombre,
-        formato: formatoYtDlp,
-      );
-      if (_formato == 'ogg') {
-        final opus = File('${carpeta.path}/$nombre.opus');
-        if (opus.existsSync()) await opus.rename(destino);
-      }
-      if (!File(destino).existsSync()) {
-        throw 'No se encontró el archivo descargado';
-      }
-
-      // Para buscar la letra se usan el título y artista que quedaron en el archivo
-      final leida = (await leerEnSegundoPlano([destino])).first;
-      var letraEncontrada = false;
-      if (_conLetra) {
-        _poner(() => _mensaje = 'Buscando letra...');
-        try {
-          final lrc = await buscarLetraSincronizada(
-            titulo: leida.titulo,
-            artista: leida.artista,
-            duracion: info.duracion,
-          );
-          if (lrc != null) {
-            await File('${sinExtension(destino)}.lrc').writeAsString(lrc);
-            letraEncontrada = true;
-          }
-        } catch (_) {
-          // La letra es opcional: si falla la red, la canción se guarda igual
-        }
-      }
-
-      await widget.reproductor.agregarRuta(destino);
-      terminado = true;
-      _poner(() {
-        _fase = _Fase.libre;
-        _etiqueta = '';
-        _mensajeEsError = false;
-        _mensaje = 'Listo: ${leida.titulo}\n'
-            '${letraEncontrada ? 'Con letra sincronizada' : (_conLetra ? 'No se encontró letra' : 'Sin letra')}'
-            ' · ya está en tu biblioteca';
-      });
-      if (mounted) _enlace.clear();
-      if (_avisar) {
-        final conArtista = leida.artista.isNotEmpty && leida.artista != 'Artista desconocido';
-        _motor.notificar(
-          titulo: 'Descarga lista',
-          texto: conArtista ? '${leida.artista} - ${leida.titulo}' : leida.titulo,
-        );
-      }
-    } on PlatformException catch (e) {
-      final cancelada = e.code == 'cancelado';
-      _poner(() {
-        _fase = _Fase.libre;
-        _etiqueta = '';
-        _mensajeEsError = !cancelada;
-        _mensaje = cancelada
-            ? 'Descarga cancelada'
-            : 'Falló la descarga:\n${resumirError(e)}';
-      });
-      if (_avisar && !cancelada) {
-        _motor.notificar(titulo: 'Falló la descarga', texto: info.titulo);
-      }
-    } catch (e) {
-      _poner(() {
-        _fase = _Fase.libre;
-        _etiqueta = '';
-        _mensajeEsError = true;
-        _mensaje = 'Falló la descarga:\n${resumirError(e)}';
-      });
-      if (_avisar) {
-        _motor.notificar(titulo: 'Falló la descarga', texto: info.titulo);
-      }
-    } finally {
-      _idActual = null;
-      _limpiarSobras(carpeta, nombre, conservar: terminado ? destino : null);
-    }
-  }
-
-  // Borra archivos a medias o la miniatura suelta que dejó yt-dlp
-  void _limpiarSobras(Directory carpeta, String nombre, {String? conservar}) {
-    try {
-      for (final f in carpeta.listSync()) {
-        if (f is! File) continue;
-        final archivo = f.uri.pathSegments.last;
-        if (!archivo.startsWith('$nombre.')) continue;
-        if (f.path == conservar) continue;
-        if (conservar != null && f.path == '${sinExtension(conservar)}.lrc') {
-          continue;
-        }
-        f.deleteSync();
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _cancelar() async {
-    final id = _idActual;
-    if (id != null) await _motor.cancelar(id);
   }
 
   Future<void> _actualizarYtDlp() async {
@@ -762,14 +501,14 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
 
   // ---------- pantalla ----------
 
-  Widget _botonFormato(String formato, bool bloqueado) {
+  Widget _botonFormato(String formato) {
     final elegido = _formato == formato;
     return Material(
       color: elegido ? colorDurazno : colorBoton,
       borderRadius: BorderRadius.circular(10),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: bloqueado ? null : () => _elegirFormato(formato),
+        onTap: () => _elegirFormato(formato),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: Center(
@@ -787,14 +526,39 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     );
   }
 
+  Widget _botonSimultaneas(int n) {
+    final elegido = _gestor.limite == n;
+    return Material(
+      color: elegido ? colorDurazno : colorBoton,
+      borderRadius: BorderRadius.circular(10),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _gestor.establecerLimite(n),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Center(
+            child: Text(
+              '$n',
+              style: TextStyle(
+                color: elegido ? colorFondo : colorTexto,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // Fila de ancho completo que se activa/desactiva al tocarla ("sí" / "no")
-  Widget _filaOpcion(String nombre, bool activa, VoidCallback onTap, bool bloqueado) {
+  Widget _filaOpcion(String nombre, bool activa, VoidCallback onTap) {
     return Material(
       color: colorBoton,
       borderRadius: BorderRadius.circular(10),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: bloqueado ? null : onTap,
+        onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: Center(
@@ -812,7 +576,8 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
   }
 
   String? get _notaFormato => switch (_formato) {
-        'ogg' => 'OGG: audio Opus, sin recodificar (buena calidad y poco peso)',
+        'ogg' => 'OGG: audio Opus, sin recodificar (buena calidad y poco peso). '
+            'La portada será la de YouTube: para la de Spotify usa MP3 o FLAC',
         'flac' =>
           'FLAC pesa mucho más y no mejora la calidad: el audio de origen ya viene comprimido',
         _ => null,
@@ -820,9 +585,6 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
 
   @override
   Widget build(BuildContext context) {
-    final ocupado = _fase == _Fase.preparando || _fase == _Fase.buscando;
-    final descargando = _fase == _Fase.descargando;
-    final trabajando = ocupado || descargando;
     final nota = _notaFormato;
 
     return Scaffold(
@@ -855,11 +617,11 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                             Expanded(
                               child: TextField(
                                 controller: _enlace,
-                                enabled: !trabajando,
+                                enabled: !_preparando,
                                 keyboardType: TextInputType.text,
                                 textInputAction: TextInputAction.go,
                                 style: const TextStyle(color: colorTexto),
-                                onSubmitted: (_) => trabajando ? null : _descargar(),
+                                onSubmitted: (_) => _descargar(),
                                 decoration: InputDecoration(
                                   filled: true,
                                   fillColor: colorBoton,
@@ -887,18 +649,18 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                             const SizedBox(width: 10),
                             BotonPildora(
                               texto: 'Pegar',
-                              onTap: trabajando ? () {} : _pegar,
+                              onTap: _preparando ? () {} : _pegar,
                             ),
                           ],
                         ),
                         const SizedBox(height: 10),
                         Row(
                           children: [
-                            Expanded(child: _botonFormato('mp3', descargando)),
+                            Expanded(child: _botonFormato('mp3')),
                             const SizedBox(width: 8),
-                            Expanded(child: _botonFormato('ogg', descargando)),
+                            Expanded(child: _botonFormato('ogg')),
                             const SizedBox(width: 8),
-                            Expanded(child: _botonFormato('flac', descargando)),
+                            Expanded(child: _botonFormato('flac')),
                           ],
                         ),
                         if (nota != null) ...[
@@ -909,60 +671,146 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                   color: colorTextoSuave, fontSize: 13)),
                         ],
                         const SizedBox(height: 8),
-                        _filaOpcion('Bajar letra', _conLetra, _alternarLetra, descargando),
+                        _filaOpcion('Bajar letra', _conLetra, _alternarLetra),
                         const SizedBox(height: 8),
-                        _filaOpcion('Avisar al terminar', _avisar, _alternarAviso, descargando),
+                        _filaOpcion('Notificaciones', _avisar, _alternarAviso),
                         const SizedBox(height: 8),
-                        SizedBox(
-                          height: 52,
-                          child: FilledButton(
-                            style: FilledButton.styleFrom(
-                              backgroundColor:
-                                  descargando ? colorBoton : colorDurazno,
-                              foregroundColor:
-                                  descargando ? colorFavorito : colorFondo,
-                              disabledBackgroundColor: colorBoton,
-                              disabledForegroundColor: colorTextoSuave,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
+                        ListenableBuilder(
+                          listenable: _gestor,
+                          builder: (context, _) => Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4, bottom: 6),
+                                child: Text(
+                                  'Descargas a la vez: ${_gestor.limite}',
+                                  style: const TextStyle(
+                                      color: colorTextoSuave, fontSize: 14),
+                                ),
                               ),
-                            ),
-                            onPressed: ocupado
-                                ? null
-                                : (descargando ? _cancelar : _descargar),
-                            child: Text(
-                              _fase == _Fase.preparando
-                                  ? 'Preparando...'
-                                  : _fase == _Fase.buscando
-                                      ? 'Buscando...'
-                                      : descargando
-                                          ? 'Cancelar'
-                                          : 'Descargar',
-                              style: const TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.bold,
+                              Row(
+                                children: [
+                                  for (var n = 1; n <= maximoSimultaneas; n++) ...[
+                                    if (n > 1) const SizedBox(width: 6),
+                                    Expanded(child: _botonSimultaneas(n)),
+                                  ],
+                                ],
                               ),
-                            ),
+                              if (_gestor.limite > 3)
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    'Más de 3 a la vez gasta más batería y datos, y puede '
+                                    'hacer que YouTube limite las descargas',
+                                    style: TextStyle(
+                                        color: colorTextoSuave, fontSize: 13),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                        if (descargando) ...[
-                          const SizedBox(height: 12),
-                          LinearProgressIndicator(
-                            value: _progreso <= 0 ? null : _progreso / 100,
-                            color: colorAcento,
-                            backgroundColor: colorBoton,
+                        const SizedBox(height: 8),
+                        ListenableBuilder(
+                          listenable: _gestor,
+                          builder: (context, _) {
+                            final hay = _gestor.hayActivas;
+                            return SizedBox(
+                              height: 52,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: colorDurazno,
+                                  foregroundColor: colorFondo,
+                                  disabledBackgroundColor: colorBoton,
+                                  disabledForegroundColor: colorTextoSuave,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                ),
+                                onPressed: _preparando ? null : _descargar,
+                                child: Text(
+                                  _preparando
+                                      ? 'Preparando...'
+                                      : hay
+                                          ? 'Agregar a la cola'
+                                          : 'Descargar',
+                                  style: const TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        if (_mensaje.isNotEmpty) ...[
+                          const SizedBox(height: 14),
+                          Text(
+                            _mensaje,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color:
+                                  _mensajeEsError ? colorFavorito : colorAcento,
+                              fontSize: 16,
+                            ),
                           ),
                         ],
-                        const SizedBox(height: 28),
-                        Text(
-                          _mensaje.isEmpty ? 'todo bien :3' : _mensaje,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: _mensajeEsError ? colorFavorito : colorAcento,
-                            fontSize: 16,
-                          ),
+                        const SizedBox(height: 16),
+                        ListenableBuilder(
+                          listenable: _gestor,
+                          builder: (context, _) {
+                            final tareas = _gestor.tareas.reversed.toList();
+                            if (tareas.isEmpty) {
+                              return const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 16),
+                                child: Text(
+                                  'todo bien :3\n'
+                                  'Puedes salir de esta pantalla: las descargas siguen en segundo plano',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                      color: colorAcento, fontSize: 16),
+                                ),
+                              );
+                            }
+                            final hayTerminadas =
+                                tareas.any((t) => !t.activa);
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text('DESCARGAS',
+                                        style:
+                                            estiloTitulo.copyWith(fontSize: 12)),
+                                    const Spacer(),
+                                    if (hayTerminadas)
+                                      BotonPildora(
+                                        texto: 'Limpiar',
+                                        icono: Icons.clear_all,
+                                        compacto: true,
+                                        onTap: _gestor.limpiarTerminadas,
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                for (final t in tareas)
+                                  TarjetaTarea(
+                                    tarea: t,
+                                    alCancelar: () => _gestor.cancelar(t),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
-                        const SizedBox(height: 32),
+                        if (!_spotifyListo) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Para que la portada y los datos sean los exactos, '
+                            'pon tus claves de Spotify en Opciones.',
+                            style: TextStyle(
+                                color: colorTextoSuave, fontSize: 13),
+                          ),
+                        ],
+                        const SizedBox(height: 24),
                         const Text(
                           'Descarga solo música que tengas derecho a guardar. '
                           'Xly no tiene como objetivo piratear música.',
@@ -970,20 +818,25 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                               color: colorTextoSuave, fontSize: 13),
                         ),
                         const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            BotonPildora(
-                              texto: 'Actualizar yt-dlp',
-                              icono: Icons.system_update,
-                              compacto: true,
-                              onTap: trabajando ? () {} : _actualizarYtDlp,
-                            ),
-                            const SizedBox(width: 10),
-                            if (_versionYtDlp.isNotEmpty)
-                              Text(_versionYtDlp,
-                                  style: const TextStyle(
-                                      color: colorTextoSuave, fontSize: 13)),
-                          ],
+                        ListenableBuilder(
+                          listenable: _gestor,
+                          builder: (context, _) => Row(
+                            children: [
+                              BotonPildora(
+                                texto: 'Actualizar yt-dlp',
+                                icono: Icons.system_update,
+                                compacto: true,
+                                onTap: (_preparando || _gestor.hayActivas)
+                                    ? () {}
+                                    : _actualizarYtDlp,
+                              ),
+                              const SizedBox(width: 10),
+                              if (_versionYtDlp.isNotEmpty)
+                                Text(_versionYtDlp,
+                                    style: const TextStyle(
+                                        color: colorTextoSuave, fontSize: 13)),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 4),
                         const Text(
@@ -999,6 +852,73 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+// Una tarea de la cola (descarga o recarga) con su avance
+class TarjetaTarea extends StatelessWidget {
+  const TarjetaTarea({super.key, required this.tarea, required this.alCancelar});
+
+  final TareaDescarga tarea;
+  final VoidCallback alCancelar;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = tarea;
+    final color = t.conError
+        ? colorFavorito
+        : t.estado == EstadoDescarga.lista
+            ? colorAcento
+            : colorTextoSuave;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 10),
+      decoration: BoxDecoration(
+        color: colorBoton,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  t.titulo,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: colorTexto, fontSize: 16),
+                ),
+              ),
+              if (t.sePuedeCancelar)
+                IconButton(
+                  tooltip: 'Cancelar',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close, color: colorTextoSuave),
+                  onPressed: alCancelar,
+                )
+              else
+                const SizedBox(height: 40),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Text(t.mensaje, style: TextStyle(color: color, fontSize: 14)),
+          ),
+          if (t.estado == EstadoDescarga.descargando) ...[
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: LinearProgressIndicator(
+                value: t.progreso <= 0 ? null : t.progreso / 100,
+                color: colorAcento,
+                backgroundColor: colorFondo,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

@@ -20,6 +20,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'actualizador.dart';
 import 'descargas.dart';
+import 'recargar.dart';
 
 // =============================================================
 //  COLORES Y FUENTE (cámbialos aquí y cambia toda la app)
@@ -786,6 +787,24 @@ class Reproductor extends ChangeNotifier {
       _guardar();
     } catch (e) {
       alError?.call('No se pudo agregar la canción: $e');
+    }
+    notifyListeners();
+  }
+
+  // true si la letra de esta canción la cargó la persona a mano
+  bool tieneLetraManual(String ruta) => _letrasManuales.containsKey(ruta);
+
+  // Vuelve a leer un archivo de la biblioteca (por ejemplo después de cambiarle
+  // la portada o la letra) y actualiza lo que se ve, sin cortar la música.
+  Future<void> recargarArchivo(String ruta) async {
+    try {
+      final nueva = (await leerEnSegundoPlano([ruta])).first;
+      final iCola = cola.indexWhere((c) => c.ruta == ruta);
+      if (iCola != -1) cola[iCola] = nueva;
+      final iBib = biblioteca.indexWhere((c) => c.ruta == ruta);
+      if (iBib != -1) biblioteca[iBib] = nueva;
+    } catch (e) {
+      alError?.call('No se pudo actualizar la canción: $e');
     }
     notifyListeners();
   }
@@ -1659,6 +1678,46 @@ class PanelOpciones extends StatelessWidget {
                   value: r.cambiarTono,
                   onChanged: r.cambiarCambioDeTono,
                 ),
+                const InterruptorAvisos(),
+                const OpcionSpotify(),
+                ListTile(
+                  leading: const Icon(Icons.refresh, color: colorTextoSuave),
+                  title: const Text('Recargar música (experimental)',
+                      style: TextStyle(color: colorTexto)),
+                  subtitle: const Text(
+                    'Arregla letras y portadas de canciones antiguas',
+                    style: TextStyle(color: colorTextoSuave),
+                  ),
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    nav.pop();
+                    nav.push(MaterialPageRoute(
+                      builder: (_) => PantallaRecargar(reproductor: r),
+                    ));
+                  },
+                ),
+                if (cancion != null)
+                  ListTile(
+                    leading: const Icon(Icons.refresh, color: colorTextoSuave),
+                    title: const Text('Recargar esta canción',
+                        style: TextStyle(color: colorTexto)),
+                    subtitle: Text(
+                      cancion.titulo,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: colorTextoSuave),
+                    ),
+                    onTap: () {
+                      final nav = Navigator.of(context);
+                      nav.pop();
+                      nav.push(MaterialPageRoute(
+                        builder: (_) => PantallaRecargar(
+                          reproductor: r,
+                          seleccionInicial: {cancion.ruta},
+                        ),
+                      ));
+                    },
+                  ),
                 ListTile(
                   enabled: cancion != null,
                   leading: const Icon(Icons.lyrics_outlined,

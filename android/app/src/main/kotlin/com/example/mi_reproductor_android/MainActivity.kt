@@ -63,7 +63,32 @@ class MainActivity : AudioServiceActivity() {
                 }
                 "buscar" -> {
                     val consulta = call.argument<String>("consulta")!!
-                    correr(result) { buscar(consulta) }
+                    val cantidad = call.argument<Int>("cantidad") ?: 8
+                    correr(result) { buscar(consulta, cantidad) }
+                }
+                "servicioIniciar", "servicioActualizar" -> {
+                    val titulo = call.argument<String>("titulo") ?: ""
+                    val texto = call.argument<String>("texto") ?: ""
+                    val progreso = call.argument<Int>("progreso") ?: -1
+                    val avisar = call.argument<Boolean>("avisar") ?: true
+                    try {
+                        if (call.method == "servicioIniciar") {
+                            DescargaService.iniciar(applicationContext, titulo, texto, progreso, avisar)
+                        } else {
+                            DescargaService.actualizar(applicationContext, titulo, texto, progreso, avisar)
+                        }
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        // sin servicio la descarga igual corre mientras la app esté abierta
+                        result.success(false)
+                    }
+                }
+                "servicioDetener" -> {
+                    try {
+                        DescargaService.detener(applicationContext)
+                    } catch (_: Throwable) {
+                    }
+                    result.success(true)
                 }
                 "permisoNotificaciones" -> pedirPermisoNotificaciones(result)
                 "notificar" -> {
@@ -117,10 +142,10 @@ class MainActivity : AudioServiceActivity() {
         FFmpeg.getInstance().init(applicationContext)
     }
 
-    // Busca en YouTube (sin descargar nada) y devuelve hasta 8 resultados
-    private fun buscar(consulta: String): List<Map<String, Any?>> {
+    // Busca en YouTube (sin descargar nada) y devuelve hasta [cantidad] resultados
+    private fun buscar(consulta: String, cantidad: Int): List<Map<String, Any?>> {
         iniciar()
-        val pedido = YoutubeDLRequest("ytsearch8:$consulta")
+        val pedido = YoutubeDLRequest("ytsearch${cantidad.coerceIn(1, 25)}:$consulta")
         pedido.addOption("--flat-playlist") // solo la lista, sin abrir cada video: es rápido
         pedido.addOption("--dump-json")
         val salida = YoutubeDL.getInstance().execute(pedido, null, null).out
@@ -148,6 +173,7 @@ class MainActivity : AudioServiceActivity() {
                         "duracion" to (if (j.isNull("duration")) 0 else j.optDouble("duration", 0.0).toInt()),
                         "miniatura" to miniatura.ifEmpty { null },
                         "url" to url,
+                        "verificado" to j.optBoolean("channel_is_verified", false),
                     )
                 )
             } catch (_: Exception) {

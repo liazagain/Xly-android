@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
 
+    <!-- Para que las descargas sigan con Xly en segundo plano -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+
     <application
         android:label="Xly"
         android:extractNativeLibs="true"
@@ -46,6 +49,12 @@
                 <action android:name="android.media.browse.MediaBrowserService"/>
             </intent-filter>
         </service>
+
+        <!-- Servicio de descargas: mantiene las descargas en segundo plano -->
+        <service
+            android:name="com.example.mi_reproductor_android.DescargaService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false"/>
 
         <!-- Botones de los audífonos -->
         <receiver
