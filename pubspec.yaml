@@ -46,7 +46,6 @@ dependencies:
   url_launcher: ^6.3.3
 
   material_ui: any
-  spotify: ^0.16.1
 dev_dependencies:
   flutter_test:
     sdk: flutter
