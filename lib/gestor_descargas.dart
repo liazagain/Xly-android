@@ -12,6 +12,7 @@ import 'etiquetas.dart';
 import 'letras.dart';
 import 'main.dart';
 import 'motor_descargas.dart';
+import 'playlists_externas.dart';
 
 // =============================================================
 //  GESTOR DE DESCARGAS
@@ -37,6 +38,7 @@ enum EstadoDescarga {
   lista,
   fallo,
   cancelada,
+  omitida, // la canción ya estaba en la biblioteca: no se descargó
 }
 
 // Qué recargar en una tanda de canciones (función "Recargar música")
@@ -75,6 +77,62 @@ class OpcionDescarga {
   String get detalle => pista?.album ?? 'Video de YouTube';
 }
 
+// Una canción a la que hay que cambiarle el audio por otra versión
+// (cuando la persona elige otra opción de una canción "dudosa")
+class ReemplazoAudio {
+  ReemplazoAudio({required this.ruta, required this.url, this.pista});
+
+  final String ruta; // el archivo que se reemplaza
+  final String url; // el video elegido
+  final PistaCatalogo? pista; // para volver a poner nombre, álbum y portada
+}
+
+// Una playlist de Spotify / YouTube Music que se está importando.
+// Cada canción es una tarea normal de la cola (5 a la vez como máximo).
+class Importacion {
+  Importacion({
+    required this.id,
+    required this.nombre,
+    required this.fuente,
+    required this.playlist,
+    required this.reproductor,
+    required this.total,
+  }) : porIndice = List<String?>.filled(total, null);
+
+  final String id;
+  final String nombre;
+  final FuentePlaylist fuente;
+  final Playlist playlist; // la playlist que se crea desde el principio
+  final Reproductor reproductor;
+  final int total; // canciones que tiene la lista original
+  final List<String?> porIndice; // ruta de cada canción según su lugar en la lista
+  final List<TareaDescarga> tareas = [];
+  final List<String> descargadas = []; // archivos nuevos que bajó esta importación
+  int yaExistian = 0; // ya estaban en la biblioteca (se añaden a la playlist sin bajarlas)
+  int repetidas = 0; // repetidas dentro de la propia lista
+  bool cancelada = false;
+  bool decidida = false; // ya eligió qué hacer después de cancelar
+  bool notificada = false;
+  bool preguntadaDudosas = false;
+
+  bool get terminada => tareas.every((t) => !t.activa);
+  int get listas => tareas.where((t) => t.estado == EstadoDescarga.lista).length;
+  int get omitidas => tareas.where((t) => t.estado == EstadoDescarga.omitida).length;
+  int get falladas => tareas.where((t) => t.conError).length;
+  int get canceladas =>
+      tareas.where((t) => t.estado == EstadoDescarga.cancelada).length;
+  int get yaEstaban => yaExistian + omitidas;
+  // Cuántas canciones tiene ya la playlist (las bajadas y las que ya estaban)
+  int get enPlaylist => porIndice.whereType<String>().length;
+  int get dudosas => tareas
+      .where((t) => t.dudosa && !t.revisada && t.estado == EstadoDescarga.lista)
+      .length;
+  // Cuántas ya no esperan nada (bajadas, omitidas, fallidas o canceladas)
+  int get avanzadas =>
+      yaExistian + repetidas + tareas.where((t) => !t.activa).length;
+  double get avance => total == 0 ? 1 : (avanzadas / total).clamp(0.0, 1.0);
+}
+
 class TareaDescarga {
   TareaDescarga({
     required this.id,
@@ -83,7 +141,13 @@ class TareaDescarga {
     this.formato = 'mp3',
     this.conLetra = true,
     this.recarga,
-  }) : titulo = texto;
+    this.importacion,
+    this.indiceImportacion = 0,
+    this.partesFijas,
+    this.duracionRef = 0,
+    this.reemplazo,
+    String? titulo,
+  }) : titulo = titulo ?? texto;
 
   final String id;
   final String texto; // lo que escribió la persona (enlace o "artista - canción")
@@ -91,6 +155,11 @@ class TareaDescarga {
   final bool conLetra;
   final Reproductor reproductor;
   final OpcionesRecarga? recarga; // si no es null, es una tanda de "Recargar música"
+  final Importacion? importacion; // si viene de una playlist importada
+  final int indiceImportacion; // su lugar en la playlist original
+  final ({String artista, String cancion})? partesFijas; // artista y canción ya conocidos
+  final int duracionRef; // duración conocida (segundos) cuando el catálogo no la da
+  final ReemplazoAudio? reemplazo; // si no es null, solo se cambia el audio
 
   EstadoDescarga estado = EstadoDescarga.enCola;
   String titulo; // lo que se muestra (se corrige al saber la canción real)
@@ -100,6 +169,15 @@ class TareaDescarga {
   List<OpcionDescarga> opciones = const []; // para elegir antes de descargar
   OpcionDescarga? elegida;
   String? idProceso; // id del yt-dlp que está corriendo ahora (para cancelarlo)
+
+  // "Dudosa": no estoy seguro de que sea la versión correcta. Se guardan las
+  // mejores alternativas para que la persona elija otra al terminar.
+  bool dudosa = false;
+  bool revisada = false;
+  List<ResultadoElegido> alternativas = const [];
+  String? rutaFinal; // dónde quedó el archivo
+  InfoDescarga? descargada; // el video que se bajó (para compararlo al revisar)
+  PistaCatalogo? pistaCatalogo;
 
   bool get activa =>
       estado == EstadoDescarga.enCola ||
@@ -117,6 +195,13 @@ class TareaDescarga {
   bool get conError => estado == EstadoDescarga.fallo;
 }
 
+// Qué hacer con una importación cancelada
+enum DecisionImportacion {
+  dejar, // se queda la playlist con lo que alcanzó a bajar
+  borrarPlaylist, // se borra la playlist; las canciones bajadas quedan en la biblioteca
+  borrarTodo, // se borra la playlist y las canciones que bajó esta importación
+}
+
 class _Cancelada implements Exception {}
 
 class GestorDescargas extends ChangeNotifier {
@@ -125,6 +210,9 @@ class GestorDescargas extends ChangeNotifier {
 
   final MotorDescargas _motor = MotorDescargas.instancia;
   final List<TareaDescarga> tareas = [];
+  final List<Importacion> importaciones = [];
+  // Canciones dudosas que todavía no se revisaron (de cualquier descarga)
+  final List<TareaDescarga> dudosas = [];
 
   // Cuántas descargas corren a la vez (1 a 5, se elige en la pantalla Descargar)
   int limite = 3;
@@ -146,15 +234,172 @@ class GestorDescargas extends ChangeNotifier {
     required String formato,
     required bool conLetra,
     required Reproductor reproductor,
+    String? titulo,
+    Importacion? importacion,
+    int indice = 0,
+    ({String artista, String cancion})? partesFijas,
+    int duracionRef = 0,
   }) {
     final tarea = TareaDescarga(
       id: '${DateTime.now().millisecondsSinceEpoch}_${_contador++}',
       texto: texto,
+      titulo: titulo,
       formato: formato,
       conLetra: conLetra,
       reproductor: reproductor,
+      importacion: importacion,
+      indiceImportacion: indice,
+      partesFijas: partesFijas,
+      duracionRef: duracionRef,
     );
+    importacion?.tareas.add(tarea);
     return _agregar(tarea);
+  }
+
+  // ---------- importar una playlist de Spotify / YouTube Music ----------
+  // Primero se crea la playlist (con el mismo nombre) y luego cada canción
+  // entra a la cola. Las que ya están en la biblioteca no se vuelven a bajar:
+  // solo se añaden a la playlist. Así, si se cancela, la playlist ya existe
+  // y se puede decidir qué hacer con lo que alcanzó a bajarse.
+  Importacion importarPlaylist({
+    required PlaylistExterna lista,
+    required String formato,
+    required bool conLetra,
+    required Reproductor reproductor,
+  }) {
+    final playlist = reproductor.crearPlaylistImportada(lista.nombre);
+    final imp = Importacion(
+      id: '${DateTime.now().millisecondsSinceEpoch}_${_contador++}',
+      nombre: playlist.nombre,
+      fuente: lista.fuente,
+      playlist: playlist,
+      reproductor: reproductor,
+      total: lista.pistas.length,
+    );
+    importaciones.add(imp);
+    final enBiblioteca = reproductor.cancionesPorClave();
+    final vistas = <String>{};
+    for (var i = 0; i < lista.pistas.length; i++) {
+      final p = lista.pistas[i];
+      final clave = claveCancion(p.artista, p.titulo);
+      if (!vistas.add(clave)) {
+        imp.repetidas++;
+        continue;
+      }
+      final existente = enBiblioteca[clave];
+      if (existente != null) {
+        imp.yaExistian++;
+        _colocar(imp, i, existente.ruta);
+        continue;
+      }
+      // YouTube: se baja el video exacto de la playlist. Spotify: se busca
+      // por artista y título (con la duración para acertar la versión).
+      final video = p.url;
+      encolar(
+        texto: video ?? p.texto,
+        titulo: p.texto,
+        formato: formato,
+        conLetra: conLetra,
+        reproductor: reproductor,
+        importacion: imp,
+        indice: i,
+        partesFijas: (video != null || p.artista.isEmpty)
+            ? null
+            : (artista: p.artista, cancion: p.titulo),
+        duracionRef: p.duracion,
+      );
+    }
+    notifyListeners();
+    return imp;
+  }
+
+  // Pone la canción en la playlist en el lugar que tenía en la lista original
+  // (aunque las descargas terminen en otro orden)
+  void _colocar(Importacion imp, int indice, String ruta) {
+    if (indice < 0 || indice >= imp.porIndice.length) return;
+    imp.porIndice[indice] = ruta;
+    final p = imp.playlist;
+    if (p.rutas.contains(ruta)) return;
+    var posicion = p.rutas.length;
+    for (var j = indice + 1; j < imp.porIndice.length; j++) {
+      final siguiente = imp.porIndice[j];
+      if (siguiente == null) continue;
+      final k = p.rutas.indexOf(siguiente);
+      if (k != -1) {
+        posicion = k;
+        break;
+      }
+    }
+    imp.reproductor.insertarEnPlaylist(p, ruta, posicion);
+  }
+
+  // Quita de la pantalla una importación que ya terminó
+  void cerrarImportacion(Importacion imp) {
+    if (!imp.terminada) return;
+    importaciones.remove(imp);
+    notifyListeners();
+  }
+
+  void cancelarImportacion(Importacion imp) {
+    imp.cancelada = true;
+    for (final t in imp.tareas) {
+      cancelar(t);
+    }
+    notifyListeners();
+  }
+
+  // Lo que la persona elige hacer cuando cancela una importación
+  Future<void> resolverImportacion(Importacion imp, DecisionImportacion d) async {
+    imp.decidida = true;
+    final r = imp.reproductor;
+    if (d != DecisionImportacion.dejar) r.borrarPlaylist(imp.playlist);
+    if (d == DecisionImportacion.borrarTodo) {
+      for (final ruta in List<String>.of(imp.descargadas)) {
+        final c = r.biblioteca.where((x) => x.ruta == ruta).firstOrNull;
+        if (c != null) await r.quitarDeBiblioteca(c);
+      }
+      dudosas.removeWhere((t) => t.importacion == imp);
+    }
+    importaciones.remove(imp);
+    notifyListeners();
+  }
+
+  // ---------- canciones dudosas ----------
+
+  // La persona decide: [candidata] = bajar esa otra versión; null = dejar la actual
+  void resolverDudosa(TareaDescarga t, {InfoDescarga? candidata}) {
+    t.revisada = true;
+    dudosas.remove(t);
+    final url = candidata?.url;
+    final ruta = t.rutaFinal;
+    if (url != null && ruta != null) {
+      _agregar(TareaDescarga(
+        id: '${DateTime.now().millisecondsSinceEpoch}_${_contador++}',
+        texto: t.titulo,
+        titulo: 'Otra versión: ${t.titulo}',
+        formato: t.formato,
+        reproductor: t.reproductor,
+        reemplazo: ReemplazoAudio(ruta: ruta, url: url, pista: t.pistaCatalogo),
+      ));
+    } else {
+      notifyListeners();
+    }
+  }
+
+  // Cuando termina la última canción de una importación, se avisa
+  Future<void> _alTerminarTarea(TareaDescarga t) async {
+    final imp = t.importacion;
+    if (imp != null && imp.terminada && !imp.notificada) {
+      imp.notificada = true;
+      if (await _leerAvisar()) {
+        unawaited(_motor.notificar(
+          titulo: imp.cancelada ? 'Importación cancelada' : 'Playlist importada',
+          texto: '${imp.nombre}: ${imp.enPlaylist} de ${imp.total} canciones'
+              '${imp.dudosas > 0 ? ' (${imp.dudosas} dudosas)' : ''}',
+        ));
+      }
+    }
+    notifyListeners();
   }
 
   // Una tanda de "Recargar música": cuenta como una sola tarea en la cola
@@ -211,6 +456,8 @@ class GestorDescargas extends ChangeNotifier {
 
   void limpiarTerminadas() {
     tareas.removeWhere((t) => !t.activa);
+    // Una importación cancelada se queda hasta que la persona decida qué hacer
+    importaciones.removeWhere((i) => i.terminada && (!i.cancelada || i.decidida));
     notifyListeners();
   }
 
@@ -272,11 +519,14 @@ class GestorDescargas extends ChangeNotifier {
     try {
       if (t.recarga != null) {
         await _ejecutarRecarga(t);
+      } else if (t.reemplazo != null) {
+        await _ejecutarReemplazo(t);
       } else {
         await _ejecutar(t);
       }
     } finally {
       _ejecutando--;
+      unawaited(_alTerminarTarea(t));
       _planificar();
       if (_ejecutando == 0 &&
           !tareas.any((x) => x.estado == EstadoDescarga.enCola)) {
@@ -329,11 +579,17 @@ class GestorDescargas extends ChangeNotifier {
     if (enCola > 0) texto += ' (+$enCola en cola)';
     final conAvance =
         enCurso.where((t) => t.estado == EstadoDescarga.descargando).toList();
-    final porcentaje = conAvance.isEmpty
+    var porcentaje = conAvance.isEmpty
         ? -1
         : (conAvance.map((t) => t.progreso).reduce((a, b) => a + b) /
                 conAvance.length)
             .floor();
+    final imp =
+        importaciones.where((i) => !i.terminada && !i.cancelada).firstOrNull;
+    if (imp != null) {
+      texto = 'Importando "${imp.nombre}": ${imp.avanzadas} de ${imp.total}';
+      porcentaje = (100 * imp.avance).floor();
+    }
     if (_servicioActivo && !avisar) return; // la notificación mínima no cambia
     final firma = '$texto|$porcentaje';
     if (_servicioActivo && firma == _ultimaFirmaServicio) return;
@@ -376,6 +632,24 @@ class GestorDescargas extends ChangeNotifier {
     required String? cancion,
     required int duracionRef,
     required String textoOriginal,
+  }) async =>
+      (await _buscarRanking(
+        consulta: consulta,
+        artistas: artistas,
+        cancion: cancion,
+        duracionRef: duracionRef,
+        textoOriginal: textoOriginal,
+      ))
+          .first;
+
+  // Igual que _buscarOficial, pero devuelve todos los resultados del mejor al
+  // peor (para ofrecer alternativas en las canciones dudosas)
+  Future<List<ResultadoElegido>> _buscarRanking({
+    required String consulta,
+    required List<String> artistas,
+    required String? cancion,
+    required int duracionRef,
+    required String textoOriginal,
   }) async {
     final errores = <Object>[];
     // "topic" hace que YouTube muestre primero los canales "Artista - Topic"
@@ -388,7 +662,7 @@ class GestorDescargas extends ChangeNotifier {
       if (errores.isNotEmpty) throw errores.first;
       throw 'No encontré resultados para "$textoOriginal"';
     }
-    return elegirResultado(
+    return rankingResultados(
       resultados,
       consulta: consulta,
       artistas: artistas,
@@ -452,8 +726,9 @@ class GestorDescargas extends ChangeNotifier {
       final enlace = comoEnlace(t.texto);
       final opcion = t.elegida;
 
-      // Con un enlace no se pregunta: ya apunta a un video concreto
-      if (enlace == null && opcion == null) {
+      // Con un enlace no se pregunta: ya apunta a un video concreto. Tampoco en
+      // una playlist importada (ya trae artista y título): se bajan todas solas
+      if (enlace == null && opcion == null && t.importacion == null) {
         final prefs = await SharedPreferences.getInstance();
         if (prefs.getBool(claveElegirAntes) ?? true) {
           _mensaje(t, 'Buscando opciones...');
@@ -472,12 +747,14 @@ class GestorDescargas extends ChangeNotifier {
 
       // Si ya elegiste, lo que escribiste deja de usarse para nombre y letra
       final partes = enlace == null && opcion == null
-          ? separarArtistaCancion(t.texto)
+          ? (t.partesFijas ?? separarArtistaCancion(t.texto))
           : null;
 
       InfoDescarga elegido;
       PistaCatalogo? pista;
       var oficial = true;
+      var puntosEleccion = 100;
+      var alternativas = <ResultadoElegido>[];
 
       if (enlace != null) {
         // ---- enlace pegado: se respeta ese video ----
@@ -522,16 +799,24 @@ class GestorDescargas extends ChangeNotifier {
             : t.texto;
 
         _mensaje(t, 'Buscando la versión oficial...');
-        final eleccion = await _buscarOficial(
+        final ranking = await _buscarRanking(
           consulta: consulta,
           artistas: artistasRef,
           cancion: cancionRef,
-          duracionRef: pista?.duracion ?? 0,
+          duracionRef: pista?.duracion ?? t.duracionRef,
           textoOriginal: t.texto,
         );
         _revisarCancelacion(t);
+        final eleccion = ranking.first;
         elegido = eleccion.info;
         oficial = eleccion.oficial;
+        puntosEleccion = eleccion.puntos;
+        // Las 3 mejores alternativas por si la elegida resulta dudosa
+        alternativas = ranking
+            .skip(1)
+            .where((r) => r.info.url != null && r.info.url != eleccion.info.url)
+            .take(3)
+            .toList();
       }
 
       final url = elegido.url;
@@ -552,6 +837,34 @@ class GestorDescargas extends ChangeNotifier {
       }
       final base = limpiarNombre(nombreBase);
       t.titulo = pista != null ? '${pista.artista} - ${pista.titulo}' : base;
+
+      // ---- ¿ya la tienes? Entonces no se vuelve a bajar ----
+      final String artistaClave;
+      final String tituloClave;
+      if (pista != null) {
+        artistaClave = pista.artista;
+        tituloClave = pista.titulo;
+      } else if (partes != null) {
+        artistaClave = partes.artista;
+        tituloClave = partes.cancion;
+      } else {
+        final dividido = separarArtistaCancion(tituloBase(elegido.titulo));
+        artistaClave = dividido?.artista ?? artistaVideo;
+        tituloClave = dividido?.cancion ?? tituloVideo;
+      }
+      final repetida = t.reproductor
+          .cancionesPorClave()[claveCancion(artistaClave, tituloClave)];
+      if (repetida != null) {
+        final imp = t.importacion;
+        if (imp != null) _colocar(imp, t.indiceImportacion, repetida.ruta);
+        _estado(
+          t,
+          EstadoDescarga.omitida,
+          'Ya estaba en tu biblioteca, no se bajó otra vez.\n'
+          'Si la quieres de nuevo (por ejemplo, otra versión), bórrala primero',
+        );
+        return;
+      }
 
       // Si ya existe una canción con ese nombre (en cualquier formato), o otra
       // descarga lo está usando: "nombre (2)"
@@ -672,6 +985,22 @@ class GestorDescargas extends ChangeNotifier {
       await t.reproductor.agregarRuta(rutaFinal);
       terminado = true;
 
+      t.rutaFinal = rutaFinal;
+      t.pistaCatalogo = pista;
+      t.descargada = elegido;
+      // Dudosa: no es de un canal oficial o el puntaje es bajo, y hay otras opciones
+      final dudosa = (!oficial || puntosEleccion < 60) && alternativas.isNotEmpty;
+      if (dudosa) {
+        t.dudosa = true;
+        t.alternativas = alternativas;
+        dudosas.add(t);
+      }
+      final imp = t.importacion;
+      if (imp != null) {
+        imp.descargadas.add(rutaFinal);
+        _colocar(imp, t.indiceImportacion, rutaFinal);
+      }
+
       final notas = <String>[
         letraEncontrada
             ? 'con letra sincronizada'
@@ -684,14 +1013,14 @@ class GestorDescargas extends ChangeNotifier {
                   : 'OGG no permite cambiar la portada (usa MP3 o FLAC)')
         else
           catalogo.ultimoError ?? 'no se encontró en el catálogo: portada de YouTube',
-        if (!oficial) 'no encontré la versión oficial, revisa que sea la correcta',
+        if (dudosa) 'DUDOSA: no estoy seguro de que sea la versión correcta',
       ];
       _estado(
         t,
         EstadoDescarga.lista,
         'Listo: ${t.titulo}\n${notas.join(' · ')}',
       );
-      if (avisar) {
+      if (avisar && t.importacion == null) {
         unawaited(_motor.notificar(titulo: 'Descarga lista', texto: t.titulo));
       }
     } on _Cancelada {
@@ -701,13 +1030,13 @@ class GestorDescargas extends ChangeNotifier {
         _estado(t, EstadoDescarga.cancelada, 'Descarga cancelada');
       } else {
         _estado(t, EstadoDescarga.fallo, 'Falló la descarga:\n${resumirError(e)}');
-        if (avisar) {
+        if (avisar && t.importacion == null) {
           unawaited(_motor.notificar(titulo: 'Falló la descarga', texto: t.titulo));
         }
       }
     } catch (e) {
       _estado(t, EstadoDescarga.fallo, 'Falló la descarga:\n${resumirError(e)}');
-      if (avisar) {
+      if (avisar && t.importacion == null) {
         unawaited(_motor.notificar(titulo: 'Falló la descarga', texto: t.titulo));
       }
     } finally {
@@ -725,6 +1054,56 @@ class GestorDescargas extends ChangeNotifier {
   }
 
   // ---------- recargar música (letra, portada y, si se quiere, el audio) ----------
+
+  // Cambia el audio de una canción dudosa por la versión que la persona eligió.
+  // El nombre, la portada y el álbum exactos se vuelven a poner igual que antes.
+  Future<void> _ejecutarReemplazo(TareaDescarga t) async {
+    final avisar = await _leerAvisar();
+    final op = t.reemplazo!;
+    try {
+      _estado(t, EstadoDescarga.descargando, 'Bajando la versión elegida...');
+      await _mostrarServicio(avisar);
+      if (!File(op.ruta).existsSync()) {
+        throw 'La canción ya no está en la biblioteca';
+      }
+      final bajado = await _reemplazarAudio(t, op.ruta, op.url, 0, 1);
+      _revisarCancelacion(t);
+      if (!bajado) {
+        throw 'No se pudo bajar esa versión (la canción quedó como estaba)';
+      }
+      final pista = op.pista;
+      if (pista != null && puedeEscribirEtiquetas(op.ruta)) {
+        _estado(t, EstadoDescarga.procesando, 'Poniendo la portada exacta...');
+        final portadaUrl = pista.portadaUrl;
+        final bytes = portadaUrl == null
+            ? null
+            : await Catalogo.instancia.descargarPortada(portadaUrl);
+        await escribirEtiquetasAparte(
+          op.ruta,
+          titulo: pista.titulo,
+          artista: pista.artistasJuntos,
+          album: pista.album,
+          portada: bytes,
+        );
+      }
+      await t.reproductor.recargarArchivo(op.ruta);
+      _estado(t, EstadoDescarga.lista, 'Listo: versión cambiada');
+    } on _Cancelada {
+      _estado(t, EstadoDescarga.cancelada, 'Cancelado (la canción quedó como estaba)');
+    } on PlatformException catch (e) {
+      if (e.code == 'cancelado') {
+        _estado(t, EstadoDescarga.cancelada, 'Cancelado (la canción quedó como estaba)');
+      } else {
+        _estado(t, EstadoDescarga.fallo, 'Falló:\n${resumirError(e)}');
+      }
+    } catch (e) {
+      _estado(t, EstadoDescarga.fallo, 'Falló:\n${resumirError(e)}');
+    } finally {
+      _motor.olvidarProgreso(t.id);
+      t.idProceso = null;
+      if (t.activa) _estado(t, EstadoDescarga.fallo, 'Falló');
+    }
+  }
 
   Future<void> _ejecutarRecarga(TareaDescarga t) async {
     final op = t.recarga!;
@@ -936,7 +1315,8 @@ class GestorDescargas extends ChangeNotifier {
     final proceso = '${t.id}_$indice';
     t.idProceso = proceso;
     _motor.escucharProgreso(proceso, (progreso, eta) {
-      t.mensaje = '(${indice + 1}/$total) Bajando audio ${progreso.floor()}%';
+      final prefijo = total > 1 ? '(${indice + 1}/$total) ' : '';
+      t.mensaje = '${prefijo}Bajando audio ${progreso.floor()}%';
       notifyListeners();
     });
     try {

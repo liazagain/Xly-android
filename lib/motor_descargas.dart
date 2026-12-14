@@ -69,6 +69,20 @@ class MotorDescargas {
     ];
   }
 
+  // Lee una playlist de YouTube / YouTube Music: {nombre, entradas: [{titulo,
+  // canal, duracion, url}]}. No descarga nada.
+  Future<Map<String, dynamic>> playlist(String url) async {
+    await iniciar();
+    final datos = await _canal.invokeMethod('playlist', {'url': url}) as Map;
+    return {
+      'nombre': datos['nombre'],
+      'entradas': [
+        for (final e in (datos['entradas'] as List))
+          Map<String, dynamic>.from(e as Map),
+      ],
+    };
+  }
+
   // true = hay permiso para mostrar notificaciones (lo pide si hace falta)
   Future<bool> permisoNotificaciones() async {
     try {

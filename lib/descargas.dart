@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'gestor_descargas.dart';
+import 'importar_playlist.dart';
 import 'main.dart';
 import 'motor_descargas.dart';
+import 'playlists_externas.dart';
+import 'revisar_dudosas.dart';
 
 // =============================================================
 //  DESCARGAR MÚSICA (pantalla)
@@ -202,6 +207,8 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
   final _gestor = GestorDescargas.instancia;
 
   bool _preparando = true;
+  bool _importando = false; // leyendo una playlist (antes de empezar a bajar)
+  bool _preguntando = false; // ya hay un aviso de dudosas en pantalla
   String _formato = 'mp3'; // mp3, ogg o flac
   bool _conLetra = true;
   bool _avisar = true;
@@ -218,13 +225,70 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     super.initState();
     _cargarPreferencias();
     _gestor.cargarLimite();
+    _enlace.addListener(_alCambiarTexto);
+    _gestor.addListener(_revisarAvisos);
     WidgetsBinding.instance.addPostFrameCallback((_) => _arrancar());
   }
 
   @override
   void dispose() {
+    _gestor.removeListener(_revisarAvisos);
     _enlace.dispose();
     super.dispose();
+  }
+
+  // El botón cambia a "Importar playlist" cuando se pega un enlace de playlist
+  void _alCambiarTexto() {
+    if (mounted) setState(() {});
+  }
+
+  // Cuando termina una importación con canciones dudosas, se pregunta si se
+  // revisan ahora (una sola vez por importación)
+  void _revisarAvisos() {
+    if (!mounted || _preguntando) return;
+    final imp = _gestor.importaciones
+        .where((i) => i.terminada && !i.cancelada && !i.preguntadaDudosas && i.dudosas > 0)
+        .firstOrNull;
+    if (imp == null) return;
+    imp.preguntadaDudosas = true;
+    _preguntando = true;
+    unawaited(_preguntarDudosas(imp));
+  }
+
+  Future<void> _preguntarDudosas(Importacion imp) async {
+    final revisar = await showDialog<bool>(
+      context: context,
+      builder: (dialogo) => AlertDialog(
+        backgroundColor: colorBoton,
+        title: const Text('Importación terminada',
+            style: TextStyle(color: colorTexto)),
+        content: Text(
+          '"${imp.nombre}": ${imp.enPlaylist} de ${imp.total} canciones.\n\n'
+          '${imp.dudosas == 1 ? '1 quedó marcada como dudosa' : '${imp.dudosas} quedaron marcadas como dudosas'}: '
+          'no estoy seguro de que sea la versión correcta. '
+          '¿Las revisamos ahora? Para cada una te muestro 3 opciones.',
+          style: const TextStyle(color: colorTextoSuave),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo, false),
+            child: const Text('Luego'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo, true),
+            child: const Text('Revisar', style: TextStyle(color: colorAcento)),
+          ),
+        ],
+      ),
+    );
+    _preguntando = false;
+    if (revisar == true && mounted) _abrirDudosas();
+  }
+
+  void _abrirDudosas() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const PantallaDudosas()),
+    );
   }
 
   // ---------- preferencias (se recuerdan entre usos) ----------
@@ -323,7 +387,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     if (texto.isEmpty) {
       _poner(() {
         _mensajeEsError = true;
-        _mensaje = 'Escribe un enlace o "artista - canción"';
+        _mensaje = 'Escribe un enlace, una playlist o "artista - canción"';
       });
       return;
     }
@@ -332,6 +396,13 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     // Si el aviso está activado, se pide el permiso antes de empezar
     if (_avisar) await _motor.permisoNotificaciones();
     if (!mounted) return;
+
+    // Enlace de playlist o álbum (Spotify / YouTube Music): se importa completa
+    final enlacePlaylist = reconocerEnlacePlaylist(texto);
+    if (enlacePlaylist != null) {
+      await _importar(enlacePlaylist);
+      return;
+    }
 
     _gestor.encolar(
       texto: texto,
@@ -344,6 +415,122 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
       _mensajeEsError = false;
       _mensaje = '';
     });
+  }
+
+  // ---------- importar una playlist ----------
+
+  Future<void> _importar(EnlacePlaylist enlace) async {
+    _poner(() {
+      _importando = true;
+      _mensajeEsError = false;
+      _mensaje = 'Leyendo la playlist de ${enlace.fuente.nombre}...';
+    });
+    final PlaylistExterna lista;
+    try {
+      lista = await leerPlaylistExterna(enlace);
+    } catch (e) {
+      _poner(() {
+        _importando = false;
+        _mensajeEsError = true;
+        _mensaje = e is ErrorPlaylist
+            ? e.mensaje
+            : 'No se pudo leer la playlist:\n${resumirError(e)}';
+      });
+      return;
+    }
+    if (!mounted) return;
+    _poner(() {
+      _importando = false;
+      _mensaje = '';
+    });
+
+    // Cuántas ya están en la biblioteca o vienen repetidas en la propia lista
+    final enBiblioteca = widget.reproductor.cancionesPorClave();
+    final vistas = <String>{};
+    var yaEstan = 0;
+    var repetidas = 0;
+    for (final p in lista.pistas) {
+      final clave = claveCancion(p.artista, p.titulo);
+      if (!vistas.add(clave)) {
+        repetidas++;
+      } else if (enBiblioteca.containsKey(clave)) {
+        yaEstan++;
+      }
+    }
+    final porBajar = lista.pistas.length - yaEstan - repetidas;
+
+    final acepta = await showDialog<bool>(
+      context: context,
+      builder: (dialogo) => AlertDialog(
+        backgroundColor: colorBoton,
+        title: Text('Importar "${lista.nombre}"',
+            style: const TextStyle(color: colorTexto)),
+        content: SingleChildScrollView(
+          child: Text(
+            '${textoCanciones(lista.pistas.length)} de ${lista.fuente.nombre}.\n\n'
+            'Se crea una playlist con ese nombre y se bajan $porBajar '
+            '(${_gestor.limite} a la vez).'
+            '${yaEstan > 0 ? '\n$yaEstan ya están en tu biblioteca: se agregan a la playlist sin bajarlas otra vez.' : ''}'
+            '${repetidas > 0 ? '\n$repetidas vienen repetidas en la lista y se omiten.' : ''}'
+            '${lista.truncada ? '\n\nSpotify solo deja leer las primeras 100 canciones de una lista.' : ''}'
+            '${lista.fuente == FuentePlaylist.spotify ? '\n\nCada canción se busca en YouTube por artista y título. '
+                'Las que no estén seguras quedan como "dudosas" para que elijas la versión.' : ''}',
+            style: const TextStyle(color: colorTextoSuave),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo, false),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo, true),
+            child: const Text('Importar', style: TextStyle(color: colorAcento)),
+          ),
+        ],
+      ),
+    );
+    if (acepta != true || !mounted) return;
+
+    _gestor.importarPlaylist(
+      lista: lista,
+      formato: _formato,
+      conLetra: _conLetra,
+      reproductor: widget.reproductor,
+    );
+    _enlace.clear();
+  }
+
+  Future<void> _decidirImportacion(
+      Importacion imp, DecisionImportacion decision) async {
+    if (decision == DecisionImportacion.borrarTodo) {
+      final seguro = await showDialog<bool>(
+        context: context,
+        builder: (dialogo) => AlertDialog(
+          backgroundColor: colorBoton,
+          title: Text('¿Borrar "${imp.nombre}" y sus canciones?',
+              style: const TextStyle(color: colorTexto)),
+          content: Text(
+            'Se borra la playlist y las ${imp.descargadas.length} canciones que '
+            'bajó esta importación (también de la biblioteca). Las canciones '
+            'que ya tenías antes no se tocan.',
+            style: const TextStyle(color: colorTextoSuave),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogo, false),
+              child: const Text('Cancelar'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogo, true),
+              child: const Text('Borrar', style: TextStyle(color: colorFavorito)),
+            ),
+          ],
+        ),
+      );
+      if (seguro != true) return;
+    }
+    await _gestor.resolverImportacion(imp, decision);
   }
 
   Future<void> _actualizarYtDlp() async {
@@ -494,7 +681,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                 decoration: InputDecoration(
                                   filled: true,
                                   fillColor: colorBoton,
-                                  hintText: 'Enlace o artista - canción',
+                                  hintText: 'Enlace, playlist o artista - canción',
                                   hintStyle:
                                       const TextStyle(color: colorTextoSuave),
                                   contentPadding: const EdgeInsets.symmetric(
@@ -595,13 +782,19 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                     borderRadius: BorderRadius.circular(16),
                                   ),
                                 ),
-                                onPressed: _preparando ? null : _descargar,
+                                onPressed: (_preparando || _importando)
+                                    ? null
+                                    : _descargar,
                                 child: Text(
                                   _preparando
                                       ? 'Preparando...'
-                                      : hay
-                                          ? 'Agregar a la cola'
-                                          : 'Descargar',
+                                      : _importando
+                                          ? 'Leyendo playlist...'
+                                          : reconocerEnlacePlaylist(_enlace.text) != null
+                                              ? 'Importar playlist'
+                                              : hay
+                                                  ? 'Agregar a la cola'
+                                                  : 'Descargar',
                                   style: const TextStyle(
                                     fontSize: 17,
                                     fontWeight: FontWeight.bold,
@@ -626,9 +819,40 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                         const SizedBox(height: 16),
                         ListenableBuilder(
                           listenable: _gestor,
+                          builder: (context, _) => Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final imp in _gestor.importaciones)
+                                TarjetaImportacion(
+                                  imp: imp,
+                                  alCancelar: () => _gestor.cancelarImportacion(imp),
+                                  alCerrar: () => _gestor.cerrarImportacion(imp),
+                                  alDecidir: (d) => _decidirImportacion(imp, d),
+                                  alRevisar: _abrirDudosas,
+                                ),
+                              if (_gestor.dudosas.isNotEmpty)
+                                AvisoDudosas(
+                                  cuantas: _gestor.dudosas.length,
+                                  alRevisar: _abrirDudosas,
+                                ),
+                            ],
+                          ),
+                        ),
+                        ListenableBuilder(
+                          listenable: _gestor,
                           builder: (context, _) {
-                            final tareas = _gestor.tareas.reversed.toList();
+                            // Las canciones de una playlist importada no se listan
+                            // una por una: se resumen en la tarjeta de la importación
+                            final tareas = _gestor.tareas
+                                .where((t) => t.importacion == null)
+                                .toList()
+                                .reversed
+                                .toList();
                             if (tareas.isEmpty) {
+                              if (_gestor.importaciones.isNotEmpty ||
+                                  _gestor.dudosas.isNotEmpty) {
+                                return const SizedBox.shrink();
+                              }
                               return const Padding(
                                 padding: EdgeInsets.symmetric(vertical: 16),
                                 child: Text(
@@ -898,5 +1122,215 @@ class _ListaOpcionesState extends State<_ListaOpciones> {
   @override
   Widget build(BuildContext context) {
     return Column(children: [for (final o in widget.opciones) _fila(o)]);
+  }
+}
+
+// Una playlist importada: avance global, resultado y qué hacer si se canceló
+class TarjetaImportacion extends StatelessWidget {
+  const TarjetaImportacion({
+    super.key,
+    required this.imp,
+    required this.alCancelar,
+    required this.alCerrar,
+    required this.alDecidir,
+    required this.alRevisar,
+  });
+
+  final Importacion imp;
+  final VoidCallback alCancelar;
+  final VoidCallback alCerrar;
+  final void Function(DecisionImportacion) alDecidir;
+  final VoidCallback alRevisar;
+
+  @override
+  Widget build(BuildContext context) {
+    final activa = !imp.terminada;
+    final esperaDecision = imp.terminada && imp.cancelada && !imp.decidida;
+
+    final String estado;
+    if (activa && imp.cancelada) {
+      estado = 'Cancelando...';
+    } else if (activa) {
+      estado = 'Importando de ${imp.fuente.nombre}: ${imp.avanzadas} de ${imp.total}';
+    } else if (imp.cancelada) {
+      estado = 'Importación cancelada: se bajaron ${imp.listas} de ${imp.total}';
+    } else {
+      estado = 'Listo: ${imp.enPlaylist} de ${imp.total} canciones en la playlist';
+    }
+
+    final resumen = [
+      if (imp.listas > 0) '${imp.listas} bajadas',
+      if (imp.yaEstaban > 0) '${imp.yaEstaban} ya estaban',
+      if (imp.repetidas > 0) '${imp.repetidas} repetidas',
+      if (imp.dudosas > 0) '${imp.dudosas} dudosas',
+      if (imp.falladas > 0) '${imp.falladas} fallaron',
+    ].join(' · ');
+
+    final fallidas = imp.tareas.where((t) => t.conError).toList();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 10, 6, 12),
+      decoration: BoxDecoration(
+        color: colorBoton,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: activa ? colorDurazno : colorFondo, width: 2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.queue_music, color: colorDurazno),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  imp.nombre,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: colorTexto, fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+              if (activa && !imp.cancelada)
+                IconButton(
+                  tooltip: 'Cancelar importación',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close, color: colorTextoSuave),
+                  onPressed: alCancelar,
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8, top: 2),
+            child: Text(estado,
+                style: const TextStyle(color: colorAcento, fontSize: 15)),
+          ),
+          if (activa) ...[
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: LinearProgressIndicator(
+                value: imp.avance,
+                color: colorAcento,
+                backgroundColor: colorFondo,
+              ),
+            ),
+          ],
+          if (resumen.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 8, top: 6),
+              child: Text(resumen,
+                  style: const TextStyle(color: colorTextoSuave, fontSize: 14)),
+            ),
+          for (final t in fallidas.take(4))
+            Padding(
+              padding: const EdgeInsets.only(right: 8, top: 4),
+              child: Text(
+                'No se pudo: ${t.titulo}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: colorFavorito, fontSize: 13),
+              ),
+            ),
+          if (fallidas.length > 4)
+            Padding(
+              padding: const EdgeInsets.only(right: 8, top: 4),
+              child: Text('...y ${fallidas.length - 4} más',
+                  style: const TextStyle(color: colorFavorito, fontSize: 13)),
+            ),
+          if (esperaDecision) ...[
+            const SizedBox(height: 10),
+            const Padding(
+              padding: EdgeInsets.only(right: 8, bottom: 8),
+              child: Text(
+                '¿Qué hacemos con lo que alcanzó a bajarse?',
+                style: TextStyle(color: colorTexto, fontSize: 15),
+              ),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                BotonPildora(
+                  texto: 'Dejar la playlist',
+                  compacto: true,
+                  fondo: colorFondo,
+                  onTap: () => alDecidir(DecisionImportacion.dejar),
+                ),
+                BotonPildora(
+                  texto: 'Borrar la playlist',
+                  compacto: true,
+                  fondo: colorFondo,
+                  onTap: () => alDecidir(DecisionImportacion.borrarPlaylist),
+                ),
+                BotonPildora(
+                  texto: 'Borrar playlist y canciones',
+                  compacto: true,
+                  fondo: colorFondo,
+                  color: colorFavorito,
+                  onTap: () => alDecidir(DecisionImportacion.borrarTodo),
+                ),
+              ],
+            ),
+          ],
+          if (imp.terminada && !imp.cancelada && imp.dudosas > 0) ...[
+            const SizedBox(height: 10),
+            BotonPildora(
+              texto: 'Revisar ${imp.dudosas} dudosas',
+              compacto: true,
+              fondo: colorFondo,
+              color: colorDurazno,
+              onTap: alRevisar,
+            ),
+          ],
+          if (imp.terminada && !esperaDecision) ...[
+            const SizedBox(height: 10),
+            BotonPildora(
+              texto: 'Cerrar',
+              compacto: true,
+              fondo: colorFondo,
+              onTap: alCerrar,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// Aviso fijo: hay canciones que conviene revisar
+class AvisoDudosas extends StatelessWidget {
+  const AvisoDudosas({super.key, required this.cuantas, required this.alRevisar});
+
+  final int cuantas;
+  final VoidCallback alRevisar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: colorBoton,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.help_outline, color: colorDurazno),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              cuantas == 1
+                  ? '1 canción dudosa: no estoy seguro de que sea la versión correcta'
+                  : '$cuantas canciones dudosas: no estoy seguro de que sean las versiones correctas',
+              style: const TextStyle(color: colorTexto, fontSize: 14),
+            ),
+          ),
+          const SizedBox(width: 8),
+          BotonPildora(texto: 'Revisar', compacto: true, fondo: colorFondo, onTap: alRevisar),
+        ],
+      ),
+    );
   }
 }

@@ -69,6 +69,10 @@ class MainActivity : AudioServiceActivity() {
                     val cantidad = call.argument<Int>("cantidad") ?: 8
                     correr(result) { buscar(consulta, cantidad) }
                 }
+                "playlist" -> {
+                    val url = call.argument<String>("url")!!
+                    correr(result) { playlist(url) }
+                }
                 "servicioIniciar", "servicioActualizar" -> {
                     val titulo = call.argument<String>("titulo") ?: ""
                     val texto = call.argument<String>("texto") ?: ""
@@ -184,6 +188,49 @@ class MainActivity : AudioServiceActivity() {
             }
         }
         return lista
+    }
+
+    // Lee una playlist de YouTube / YouTube Music (sin descargar nada): solo el
+    // nombre y la lista de videos con su título, canal y duración
+    private fun playlist(url: String): Map<String, Any?> {
+        iniciar()
+        val pedido = YoutubeDLRequest(url)
+        pedido.addOption("--flat-playlist") // solo la lista, sin abrir cada video
+        pedido.addOption("--yes-playlist")
+        pedido.addOption("--dump-single-json")
+        val salida = YoutubeDL.getInstance().execute(pedido, null, null).out
+        val linea = salida.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("{") }
+            ?: throw IllegalStateException("YouTube no devolvió la lista")
+        val datos = JSONObject(linea)
+
+        fun JSONObject.textoDe(clave: String) = if (isNull(clave)) "" else optString(clave)
+
+        val entradas = mutableListOf<Map<String, Any?>>()
+        val bruto = datos.optJSONArray("entries")
+        if (bruto != null) {
+            for (i in 0 until bruto.length()) {
+                try {
+                    val j = bruto.optJSONObject(i) ?: continue
+                    val id = j.textoDe("id")
+                    var enlace = j.textoDe("url")
+                    if (!enlace.startsWith("http")) enlace = "https://www.youtube.com/watch?v=$id"
+                    entradas.add(
+                        mapOf(
+                            "titulo" to j.textoDe("title"),
+                            "canal" to j.textoDe("channel").ifEmpty { j.textoDe("uploader") },
+                            "duracion" to (if (j.isNull("duration")) 0 else j.optDouble("duration", 0.0).toInt()),
+                            "url" to enlace,
+                        )
+                    )
+                } catch (_: Exception) {
+                    // una entrada rara no debe tumbar toda la lista
+                }
+            }
+        }
+        return mapOf(
+            "nombre" to datos.textoDe("title"),
+            "entradas" to entradas,
+        )
     }
 
     // Android 13+ pide permiso para mostrar notificaciones

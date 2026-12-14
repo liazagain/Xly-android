@@ -21,7 +21,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'actualizador.dart';
 import 'descargas.dart';
 import 'lrc.dart';
+import 'orden.dart';
 import 'pantalla_letra.dart';
+import 'pantalla_lista.dart';
+import 'pantalla_menu.dart';
+import 'playlists_externas.dart' show claveCancion;
 import 'recargar.dart';
 import 'elegir_musica.dart';
 import 'texto_etiquetas.dart';
@@ -476,7 +480,10 @@ class Playlist {
   final String id;
   final String nombre;
   final String descripcion;
-  final List<String> rutas; // rutas de los archivos, en orden
+  final List<String> rutas; // rutas de los archivos, en orden (el orden "personalizado")
+
+  // Cuándo se creó (el id es la hora de creación; 0 si no se sabe)
+  int get creada => int.tryParse(id) ?? 0;
 
   Map<String, dynamic> aJson() => {
         'id': id,
@@ -528,6 +535,10 @@ class Reproductor extends ChangeNotifier {
   final Map<String, int> reproducciones = {}; // ruta -> veces reproducida
   final List<Playlist> playlists = [];
   final Map<String, String> _letrasManuales = {}; // ruta audio -> ruta .lrc
+  // Cuándo se agregó cada canción (milisegundos) y el orden que eligió la
+  // persona en cada lista (id de la lista -> nombre del orden)
+  final Map<String, int> fechasAgregada = {};
+  final Map<String, String> _ordenes = {};
 
   final List<StreamSubscription> _avisos = [];
   final Random _azar = Random();
@@ -656,6 +667,20 @@ class Reproductor extends ChangeNotifier {
             .forEach((k, v) => _letrasManuales[k] = v as String);
       }
     } catch (_) {}
+    try {
+      final json = prefs.getString('fechas');
+      if (json != null) {
+        (jsonDecode(json) as Map<String, dynamic>)
+            .forEach((k, v) => fechasAgregada[k] = (v as num).toInt());
+      }
+    } catch (_) {}
+    try {
+      final json = prefs.getString('ordenes');
+      if (json != null) {
+        (jsonDecode(json) as Map<String, dynamic>)
+            .forEach((k, v) => _ordenes[k] = v as String);
+      }
+    } catch (_) {}
 
     await _aplicarTono();
 
@@ -690,6 +715,16 @@ class Reproductor extends ChangeNotifier {
     } catch (e) {
       alError?.call('No se pudo cargar la biblioteca: $e');
     }
+    // Migración (1.5.0): las canciones guardadas por versiones anteriores no
+    // tienen fecha de añadido; se toma la del archivo. Solo se hace una vez
+    // por canción, así que las playlists y todo lo demás quedan igual.
+    for (final c in biblioteca) {
+      if (fechasAgregada.containsKey(c.ruta)) continue;
+      try {
+        fechasAgregada[c.ruta] =
+            File(c.ruta).lastModifiedSync().millisecondsSinceEpoch;
+      } catch (_) {}
+    }
     _bibliotecaLista = true;
     leyendoArchivos = false;
     _guardar();
@@ -709,6 +744,8 @@ class Reproductor extends ChangeNotifier {
     p.setString(
         'playlists', jsonEncode(playlists.map((e) => e.aJson()).toList()));
     p.setString('letras', jsonEncode(_letrasManuales));
+    p.setString('fechas', jsonEncode(fechasAgregada));
+    p.setString('ordenes', jsonEncode(_ordenes));
   }
 
   // ---------- Biblioteca ----------
@@ -752,6 +789,7 @@ class Reproductor extends ChangeNotifier {
     leyendoArchivos = true;
     notifyListeners();
     final fallidos = <String>[];
+    var repetidas = 0;
     try {
       final carpeta = await carpetaMusica();
       final existentes = biblioteca.map((c) => c.ruta).toSet();
@@ -786,7 +824,29 @@ class Reproductor extends ChangeNotifier {
       }
 
       if (rutas.isNotEmpty) {
-        final nuevas = await leerEnSegundoPlano(rutas.toList());
+        final leidas = await leerEnSegundoPlano(rutas.toList());
+        // Las que ya están en la biblioteca (mismo artista y título) no se
+        // agregan: se borra la copia que acaba de hacerse (el original no se toca)
+        final claves = cancionesPorClave();
+        final nuevas = <Cancion>[];
+        for (final c in leidas) {
+          final clave = claveCancion(c.artista, c.titulo);
+          if (_artistaConocido(c) && claves.containsKey(clave)) {
+            repetidas++;
+            try {
+              File(c.ruta).deleteSync();
+              final lrc = File('${sinExtension(c.ruta)}.lrc');
+              if (lrc.existsSync()) lrc.deleteSync();
+            } catch (_) {}
+            continue;
+          }
+          claves[clave] = c;
+          nuevas.add(c);
+        }
+        final ahora = DateTime.now().millisecondsSinceEpoch;
+        for (final c in nuevas) {
+          fechasAgregada.putIfAbsent(c.ruta, () => ahora);
+        }
         biblioteca.addAll(nuevas);
         if (listaActivaId == 'biblioteca') cola.addAll(nuevas);
         _guardar();
@@ -797,6 +857,11 @@ class Reproductor extends ChangeNotifier {
     if (fallidos.isNotEmpty) {
       alError?.call('No se pudieron agregar ${fallidos.length}: '
           '${fallidos.take(3).join(', ')}');
+    }
+    if (repetidas > 0) {
+      alError?.call(repetidas == 1
+          ? 'Esa canción ya estaba en la biblioteca, no se agregó otra vez'
+          : '$repetidas canciones ya estaban en la biblioteca, no se agregaron otra vez');
     }
     avanceAgregar = '';
     leyendoArchivos = false;
@@ -809,6 +874,10 @@ class Reproductor extends ChangeNotifier {
     if (biblioteca.any((c) => c.ruta == ruta)) return;
     try {
       final nuevas = await leerEnSegundoPlano([ruta]);
+      final ahora = DateTime.now().millisecondsSinceEpoch;
+      for (final c in nuevas) {
+        fechasAgregada.putIfAbsent(c.ruta, () => ahora);
+      }
       biblioteca.addAll(nuevas);
       if (listaActivaId == 'biblioteca') cola.addAll(nuevas);
       _guardar();
@@ -894,6 +963,7 @@ class Reproductor extends ChangeNotifier {
     favoritas.remove(c.ruta);
     reproducciones.remove(c.ruta);
     _letrasManuales.remove(c.ruta);
+    fechasAgregada.remove(c.ruta);
     for (final p in playlists) {
       p.rutas.remove(c.ruta);
     }
@@ -971,6 +1041,146 @@ class Reproductor extends ChangeNotifier {
 
   void quitarDePlaylist(Playlist p, Cancion c) {
     p.rutas.remove(c.ruta);
+    _guardar();
+    notifyListeners();
+  }
+
+  // ---------- Orden de las listas ----------
+
+  int fechaDe(Cancion c) => fechasAgregada[c.ruta] ?? 0;
+
+  // El orden elegido para una lista; si no hay (o ya no existe) el [porDefecto]
+  Orden ordenDe(String idLista, Orden porDefecto, List<Orden> disponibles) {
+    final guardado = ordenDeNombre(_ordenes[idLista]);
+    return (guardado != null && disponibles.contains(guardado))
+        ? guardado
+        : porDefecto;
+  }
+
+  void cambiarOrden(String idLista, Orden orden) {
+    _ordenes[idLista] = orden.name;
+    _guardar();
+    notifyListeners();
+  }
+
+  List<Cancion> ordenarCanciones(List<Cancion> lista, Orden orden) => ordenar(
+        lista,
+        orden,
+        titulo: (c) => c.titulo,
+        artista: (c) => c.artista,
+        album: (c) => c.album,
+        fecha: fechaDe,
+      );
+
+  // ---------- Comprobar repetidas ----------
+
+  bool _artistaConocido(Cancion c) =>
+      c.artista.trim().isNotEmpty && c.artista != 'Artista desconocido';
+
+  // Las canciones de la biblioteca por artista + título (para saber si una ya está)
+  Map<String, Cancion> cancionesPorClave() {
+    final mapa = <String, Cancion>{};
+    for (final c in biblioteca) {
+      if (!_artistaConocido(c)) continue;
+      mapa.putIfAbsent(claveCancion(c.artista, c.titulo), () => c);
+    }
+    return mapa;
+  }
+
+  // ---------- Cambios de varias canciones a la vez ----------
+
+  // Crea una playlist vacía para una importación (si el nombre ya existe,
+  // le agrega " (2)")
+  Playlist crearPlaylistImportada(String nombre) {
+    final base = nombre.trim().isEmpty ? 'Playlist importada' : nombre.trim();
+    var nombreFinal = base;
+    var n = 2;
+    while (playlists
+        .any((p) => p.nombre.toLowerCase() == nombreFinal.toLowerCase())) {
+      nombreFinal = '$base ($n)';
+      n++;
+    }
+    var id = DateTime.now().millisecondsSinceEpoch;
+    while (playlists.any((p) => p.id == '$id')) {
+      id++;
+    }
+    final p = Playlist(id: '$id', nombre: nombreFinal);
+    playlists.add(p);
+    _guardar();
+    notifyListeners();
+    return p;
+  }
+
+  void insertarEnPlaylist(Playlist p, String ruta, int posicion) {
+    if (p.rutas.contains(ruta)) return;
+    p.rutas.insert(posicion.clamp(0, p.rutas.length), ruta);
+    _guardar();
+    notifyListeners();
+  }
+
+  // Agrega canciones al final de la playlist (las que ya estaban no se repiten).
+  // Devuelve cuántas se agregaron.
+  int agregarAPlaylist(Playlist p, Iterable<String> rutas) {
+    var agregadas = 0;
+    for (final ruta in rutas) {
+      if (p.rutas.contains(ruta)) continue;
+      p.rutas.add(ruta);
+      agregadas++;
+    }
+    if (agregadas > 0) {
+      _guardar();
+      notifyListeners();
+    }
+    return agregadas;
+  }
+
+  void quitarVariasDePlaylist(Playlist p, Set<String> rutas) {
+    p.rutas.removeWhere(rutas.contains);
+    _guardar();
+    notifyListeners();
+  }
+
+  // Si todas ya son favoritas las quita; si no, las marca todas
+  void alternarFavoritas(Iterable<String> rutas) {
+    final lista = rutas.toList();
+    if (lista.isEmpty) return;
+    if (lista.every(favoritas.contains)) {
+      favoritas.removeAll(lista);
+    } else {
+      favoritas.addAll(lista);
+    }
+    _guardar();
+    notifyListeners();
+  }
+
+  Future<void> quitarVariasDeBiblioteca(List<Cancion> canciones) async {
+    for (final c in canciones) {
+      await quitarDeBiblioteca(c);
+    }
+  }
+
+  // Mueve una canción dentro de la playlist (posiciones de las canciones que
+  // se ven; si algún archivo ya no existe, queda al final)
+  void reordenarPlaylist(Playlist p, int de, int a) {
+    final visibles = cancionesDe(p).map((c) => c.ruta).toList();
+    if (de < 0 || de >= visibles.length) return;
+    final ruta = visibles.removeAt(de);
+    visibles.insert(a.clamp(0, visibles.length), ruta);
+    final conocidas = visibles.toSet();
+    final perdidas = p.rutas.where((r) => !conocidas.contains(r)).toList();
+    p.rutas
+      ..clear()
+      ..addAll(visibles)
+      ..addAll(perdidas);
+    _guardar();
+    notifyListeners();
+  }
+
+  // Mueve una playlist en el Menú (su orden "personalizado")
+  void moverPlaylist(int de, int a) {
+    if (de < 0 || de >= playlists.length) return;
+    final p = playlists.removeAt(de);
+    playlists.insert(a.clamp(0, playlists.length), p);
     _guardar();
     notifyListeners();
   }
@@ -1996,442 +2206,6 @@ class TarjetaLista extends StatelessWidget {
   }
 }
 
-class PantallaMenu extends StatelessWidget {
-  const PantallaMenu({super.key, required this.reproductor});
-
-  final Reproductor reproductor;
-
-  void _abrir(BuildContext context, Widget pantalla) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => pantalla));
-  }
-
-  Future<void> _confirmarBorrar(BuildContext context, Playlist p) async {
-    final borrar = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: colorBoton,
-        title: Text('¿Borrar "${p.nombre}"?',
-            style: const TextStyle(color: colorTexto)),
-        content: const Text(
-          'Las canciones no se borran, solo la playlist.',
-          style: TextStyle(color: colorTextoSuave),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child:
-                const Text('Borrar', style: TextStyle(color: colorFavorito)),
-          ),
-        ],
-      ),
-    );
-    if (borrar == true) reproductor.borrarPlaylist(p);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final r = reproductor;
-    return ListenableBuilder(
-      listenable: r,
-      builder: (context, _) {
-        final artistas = r.artistas;
-        final favoritas = r.favoritasLista;
-        final masEscuchadas = r.masEscuchadas;
-        return Scaffold(
-          body: SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                  child: Column(
-                    children: [
-                      // <  MENU            Config  Salir
-                      Row(
-                        children: [
-                          IconButton(
-                            tooltip: 'Volver',
-                            icon: const Icon(Icons.arrow_back_ios_new,
-                                color: colorTexto),
-                            onPressed: () => Navigator.of(context).pop(),
-                          ),
-                          Text(
-                            'MENU',
-                            style: estiloTitulo.copyWith(fontSize: 16),
-                          ),
-                          const Spacer(),
-                          BotonPildora(
-                            texto: 'Config',
-                            icono: Icons.settings,
-                            onTap: () => showModalBottomSheet(
-                              context: context,
-                              backgroundColor: colorFondo,
-                              builder: (_) => PanelOpciones(reproductor: r),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          BotonPildora(
-                            texto: 'Salir',
-                            color: colorFavorito,
-                            onTap: () => salirDeVerdad(r),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Expanded(
-                        child: ListView(
-                          children: [
-                            TarjetaLista(
-                              titulo: 'Toda la biblioteca',
-                              subtitulo: r.leyendoArchivos
-                                  ? (r.avanceAgregar.isEmpty
-                                      ? 'Leyendo canciones...'
-                                      : r.avanceAgregar)
-                                  : textoCanciones(r.biblioteca.length),
-                              mosaico: r.biblioteca,
-                              activa: r.listaActivaId == 'biblioteca',
-                              onTap: () => _abrir(
-                                context,
-                                PantallaLista(
-                                  reproductor: r,
-                                  id: 'biblioteca',
-                                  titulo: 'Toda la biblioteca',
-                                  obtener: () => r.biblioteca,
-                                  agregar: true,
-                                  alQuitar: r.quitarDeBiblioteca,
-                                  textoQuitar: 'Quitar de la biblioteca',
-                                ),
-                              ),
-                            ),
-                            TarjetaLista(
-                              titulo: 'Favoritas',
-                              subtitulo: textoCanciones(favoritas.length),
-                              mosaico: favoritas,
-                              activa: r.listaActivaId == 'favoritas',
-                              acciones: const [
-                                Padding(
-                                  padding: EdgeInsets.only(right: 8),
-                                  child: Icon(Icons.favorite,
-                                      color: colorFavorito),
-                                ),
-                              ],
-                              onTap: () => _abrir(
-                                context,
-                                PantallaLista(
-                                  reproductor: r,
-                                  id: 'favoritas',
-                                  titulo: 'Favoritas',
-                                  obtener: () => r.favoritasLista,
-                                  alQuitar: r.alternarFavorita,
-                                  textoQuitar: 'Quitar de favoritas',
-                                  mensajeVacio:
-                                      'Toca el corazón en el reproductor para guardar canciones aquí',
-                                ),
-                              ),
-                            ),
-                            TarjetaLista(
-                              titulo: 'Más escuchadas',
-                              subtitulo: textoCanciones(masEscuchadas.length),
-                              mosaico: masEscuchadas,
-                              activa: r.listaActivaId == 'masescuchadas',
-                              onTap: () => _abrir(
-                                context,
-                                PantallaLista(
-                                  reproductor: r,
-                                  id: 'masescuchadas',
-                                  titulo: 'Más escuchadas',
-                                  obtener: () => r.masEscuchadas,
-                                  mensajeVacio:
-                                      'Aquí aparecerán las canciones que más reproduzcas',
-                                ),
-                              ),
-                            ),
-                            TarjetaLista(
-                              titulo: 'Artistas',
-                              subtitulo:
-                                  '${artistas.length} artistas · ${r.totalAlbumes} álbumes',
-                              mosaico: [
-                                for (final lista in artistas.values)
-                                  lista.first,
-                              ].take(4).toList(),
-                              activa: (r.listaActivaId ?? '')
-                                  .startsWith('artista:'),
-                              onTap: () => _abrir(
-                                context,
-                                PantallaArtistas(reproductor: r),
-                              ),
-                            ),
-                            for (final p in r.playlists)
-                              TarjetaLista(
-                                titulo: p.nombre,
-                                subtitulo: p.descripcion.isEmpty
-                                    ? textoCanciones(r.cancionesDe(p).length)
-                                    : '${textoCanciones(r.cancionesDe(p).length)} · ${p.descripcion}',
-                                mosaico: r.cancionesDe(p),
-                                activa: r.listaActivaId == 'playlist:${p.id}',
-                                acciones: [
-                                  BotonPildora(
-                                    texto: 'editar',
-                                    compacto: true,
-                                    fondo: colorFondo,
-                                    onTap: () => _abrir(
-                                      context,
-                                      PantallaEditarPlaylist(
-                                        reproductor: r,
-                                        playlist: p,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  BotonPildora(
-                                    texto: 'borrar',
-                                    compacto: true,
-                                    fondo: colorFondo,
-                                    color: colorFavorito,
-                                    onTap: () => _confirmarBorrar(context, p),
-                                  ),
-                                ],
-                                onTap: () => _abrir(
-                                  context,
-                                  PantallaLista(
-                                    reproductor: r,
-                                    id: 'playlist:${p.id}',
-                                    titulo: p.nombre,
-                                    obtener: () => r.cancionesDe(p),
-                                    alQuitar: (c) => r.quitarDePlaylist(p, c),
-                                    textoQuitar: 'Quitar de la playlist',
-                                    mensajeVacio:
-                                        'Playlist vacía. Usa "editar" para agregar canciones',
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        height: 52,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              flex: 3,
-                              child: FilledButton(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: colorDurazno,
-                                  foregroundColor: colorFondo,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(16),
-                                  ),
-                                ),
-                                onPressed: () => _abrir(
-                                  context,
-                                  PantallaEditarPlaylist(reproductor: r),
-                                ),
-                                child: const Text(
-                                  '+ Nueva playlist',
-                                  style: TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              flex: 1,
-                              child: FilledButton(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: colorBoton,
-                                  foregroundColor: colorAcento,
-                                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(16),
-                                  ),
-                                ),
-                                onPressed: () => _abrir(
-                                  context,
-                                  PantallaDescargar(reproductor: r),
-                                ),
-                                child: const Text(
-                                  'Descargar',
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-// =============================================================
-//  LISTA DE CANCIONES (la usan biblioteca, favoritas, playlists...)
-// =============================================================
-class PantallaLista extends StatelessWidget {
-  const PantallaLista({
-    super.key,
-    required this.reproductor,
-    required this.id,
-    required this.titulo,
-    required this.obtener,
-    this.agregar = false,
-    this.alQuitar,
-    this.textoQuitar = 'Quitar',
-    this.mensajeVacio = 'No hay canciones todavía',
-  });
-
-  final Reproductor reproductor;
-  final String id; // identifica la lista (para resaltarla en el menú)
-  final String titulo;
-  final List<Cancion> Function() obtener;
-  final bool agregar; // muestra el botón + para agregar archivos
-  final void Function(Cancion)? alQuitar; // null = sin botón de quitar
-  final String textoQuitar;
-  final String mensajeVacio;
-
-  @override
-  Widget build(BuildContext context) {
-    final r = reproductor;
-    return ListenableBuilder(
-      listenable: r,
-      builder: (context, _) {
-        final lista = obtener();
-        return Scaffold(
-          appBar: AppBar(
-            backgroundColor: colorFondo,
-            title: Text('$titulo (${lista.length})'),
-            actions: [
-              if (agregar)
-                r.leyendoArchivos
-                    ? const Padding(
-                        padding: EdgeInsets.all(14),
-                        child: SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: colorAcento,
-                          ),
-                        ),
-                      )
-                    : IconButton(
-                        tooltip: 'Agregar canciones',
-                        icon: const Icon(Icons.add, color: colorAcento),
-                        onPressed: () => mostrarAgregar(context, r),
-                      ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          body: lista.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.library_music,
-                            size: 64, color: colorTextoSuave),
-                        const SizedBox(height: 12),
-                        Text(
-                          mensajeVacio,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: colorTextoSuave),
-                        ),
-                        if (agregar) ...[
-                          const SizedBox(height: 16),
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: colorDurazno,
-                              foregroundColor: colorFondo,
-                            ),
-                            onPressed: () => mostrarAgregar(context, r),
-                            icon: const Icon(Icons.add),
-                            label: const Text('Agregar canciones'),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: lista.length,
-                  itemBuilder: (context, i) {
-                    final c = lista[i];
-                    final elegida = c.ruta == r.cancionActual?.ruta;
-                    return ListTile(
-                      leading: Miniatura(cancion: c),
-                      title: Text(
-                        c.titulo,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: elegida ? colorAcento : colorTexto,
-                          fontWeight:
-                              elegida ? FontWeight.bold : FontWeight.normal,
-                        ),
-                      ),
-                      subtitle: Text(
-                        c.artista,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: colorTextoSuave),
-                      ),
-                      selected: elegida,
-                      selectedTileColor: colorBoton,
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (c.letra.isNotEmpty)
-                            const Padding(
-                              padding: EdgeInsets.only(right: 4),
-                              child: Icon(Icons.lyrics_outlined,
-                                  size: 18, color: colorTextoSuave),
-                            ),
-                          if (elegida && r.sonando)
-                            const Icon(Icons.graphic_eq, color: colorAcento),
-                          if (alQuitar != null)
-                            IconButton(
-                              tooltip: textoQuitar,
-                              icon: const Icon(Icons.close,
-                                  color: colorTextoSuave),
-                              onPressed: () => alQuitar!(c),
-                            ),
-                        ],
-                      ),
-                      onTap: () {
-                        // Esta lista pasa a ser la cola y volvemos al reproductor
-                        r.reproducirLista(id, lista, i);
-                        Navigator.of(context).popUntil((ruta) => ruta.isFirst);
-                      },
-                    );
-                  },
-                ),
-        );
-      },
-    );
-  }
-}
-
 // Lista de artistas; al tocar uno se ven sus canciones
 class PantallaArtistas extends StatelessWidget {
   const PantallaArtistas({super.key, required this.reproductor});
@@ -2484,206 +2258,6 @@ class PantallaArtistas extends StatelessWidget {
                 ),
         );
       },
-    );
-  }
-}
-
-// =============================================================
-//  CREAR / EDITAR PLAYLIST (nombre, descripción y canciones)
-// =============================================================
-class PantallaEditarPlaylist extends StatefulWidget {
-  const PantallaEditarPlaylist({
-    super.key,
-    required this.reproductor,
-    this.playlist, // null = crear una nueva
-  });
-
-  final Reproductor reproductor;
-  final Playlist? playlist;
-
-  @override
-  State<PantallaEditarPlaylist> createState() =>
-      _PantallaEditarPlaylistState();
-}
-
-class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
-  late final TextEditingController nombre =
-      TextEditingController(text: widget.playlist?.nombre ?? '');
-  late final TextEditingController descripcion =
-      TextEditingController(text: widget.playlist?.descripcion ?? '');
-  late final Set<String> seleccion =
-      <String>{...?widget.playlist?.rutas}; // rutas marcadas
-  String filtro = '';
-
-  @override
-  void dispose() {
-    nombre.dispose();
-    descripcion.dispose();
-    super.dispose();
-  }
-
-  InputDecoration decoracion(String etiqueta) {
-    return InputDecoration(
-      labelText: etiqueta,
-      labelStyle: const TextStyle(color: colorTextoSuave),
-      filled: true,
-      fillColor: colorBoton,
-      isDense: true,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
-      ),
-    );
-  }
-
-  void guardar() {
-    final nombreFinal = nombre.text.trim();
-    if (nombreFinal.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ponle un nombre a la playlist')),
-      );
-      return;
-    }
-    // Las que ya estaban conservan su orden; las nuevas van al final
-    final previas = widget.playlist?.rutas ?? <String>[];
-    final orden = [
-      ...previas.where(seleccion.contains),
-      ...seleccion.where((ruta) => !previas.contains(ruta)),
-    ];
-    widget.reproductor.guardarPlaylist(Playlist(
-      id: widget.playlist?.id ??
-          DateTime.now().millisecondsSinceEpoch.toString(),
-      nombre: nombreFinal,
-      descripcion: descripcion.text.trim(),
-      rutas: orden,
-    ));
-    Navigator.of(context).pop();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final biblioteca = widget.reproductor.biblioteca;
-    final texto = filtro.trim().toLowerCase();
-    final visibles = texto.isEmpty
-        ? biblioteca
-        : biblioteca
-            .where((c) =>
-                c.titulo.toLowerCase().contains(texto) ||
-                c.artista.toLowerCase().contains(texto))
-            .toList();
-
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: colorFondo,
-        title: Text(
-            widget.playlist == null ? 'Nueva playlist' : 'Editar playlist'),
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: Column(
-              children: [
-                TextField(
-                  controller: nombre,
-                  style: const TextStyle(color: colorTexto),
-                  decoration: decoracion('Nombre'),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: descripcion,
-                  style: const TextStyle(color: colorTexto),
-                  decoration: decoracion('Descripción (opcional)'),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  style: const TextStyle(color: colorTexto),
-                  decoration: decoracion('Buscar canción').copyWith(
-                    prefixIcon:
-                        const Icon(Icons.search, color: colorTextoSuave),
-                  ),
-                  onChanged: (v) => setState(() => filtro = v),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                '${seleccion.length} seleccionadas',
-                style: const TextStyle(color: colorTextoSuave, fontSize: 13),
-              ),
-            ),
-          ),
-          Expanded(
-            child: biblioteca.isEmpty
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                        'Primero agrega canciones a la biblioteca para poder elegirlas',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: colorTextoSuave),
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: visibles.length,
-                    itemBuilder: (context, i) {
-                      final c = visibles[i];
-                      return CheckboxListTile(
-                        value: seleccion.contains(c.ruta),
-                        activeColor: colorAcento,
-                        checkColor: colorFondo,
-                        secondary: Miniatura(cancion: c),
-                        title: Text(
-                          c.titulo,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: colorTexto),
-                        ),
-                        subtitle: Text(
-                          c.artista,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: colorTextoSuave),
-                        ),
-                        onChanged: (v) => setState(() {
-                          if (v == true) {
-                            seleccion.add(c.ruta);
-                          } else {
-                            seleccion.remove(c.ruta);
-                          }
-                        }),
-                      );
-                    },
-                  ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: colorDurazno,
-                  foregroundColor: colorFondo,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                ),
-                onPressed: guardar,
-                child: const Text(
-                  'Guardar',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

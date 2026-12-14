@@ -182,7 +182,7 @@ typedef ResultadoElegido = ({InfoDescarga info, int puntos, bool oficial});
 //  - artistas / cancion: lo que se busca (si se sabe)
 //  - duracionRef: duración real de la canción en segundos (0 = no se sabe)
 // "oficial" = canal "Artista - Topic", canal del propio artista o verificado.
-ResultadoElegido elegirResultado(
+List<ResultadoElegido> _puntuarResultados(
   List<InfoDescarga> resultados, {
   required String consulta,
   List<String> artistas = const [],
@@ -198,9 +198,7 @@ ResultadoElegido elegirResultado(
   // Todo lo que pediste: una palabra "mala" que esté aquí no se penaliza
   final referencia = '$nConsulta $nCancion ${nArtistas.join(' ')}';
 
-  var mejor = resultados.first;
-  var mejorPuntos = -1 << 30;
-  var mejorOficial = false;
+  final puntuados = <ResultadoElegido>[];
 
   for (var i = 0; i < resultados.length; i++) {
     final r = resultados[i];
@@ -324,13 +322,50 @@ ResultadoElegido elegirResultado(
       if (r.duracion > 0 && r.duracion < 30) puntos -= 30;
     }
 
-    if (puntos > mejorPuntos) {
-      mejorPuntos = puntos;
-      mejor = r;
-      mejorOficial = oficial;
-    }
+    puntuados.add((info: r, puntos: puntos, oficial: oficial));
   }
-  return (info: mejor, puntos: mejorPuntos, oficial: mejorOficial);
+  return puntuados;
+}
+
+ResultadoElegido elegirResultado(
+  List<InfoDescarga> resultados, {
+  required String consulta,
+  List<String> artistas = const [],
+  String? cancion,
+  int duracionRef = 0,
+}) {
+  final todos = rankingResultados(
+    resultados,
+    consulta: consulta,
+    artistas: artistas,
+    cancion: cancion,
+    duracionRef: duracionRef,
+  );
+  return todos.first;
+}
+
+// Todos los resultados del mejor al peor (a igual puntaje, el que YouTube
+// puso primero). El primero es siempre el que elige elegirResultado.
+List<ResultadoElegido> rankingResultados(
+  List<InfoDescarga> resultados, {
+  required String consulta,
+  List<String> artistas = const [],
+  String? cancion,
+  int duracionRef = 0,
+}) {
+  final puntuados = _puntuarResultados(
+    resultados,
+    consulta: consulta,
+    artistas: artistas,
+    cancion: cancion,
+    duracionRef: duracionRef,
+  );
+  final orden = List<int>.generate(puntuados.length, (i) => i)
+    ..sort((a, b) {
+      final c = puntuados[b].puntos.compareTo(puntuados[a].puntos);
+      return c != 0 ? c : a.compareTo(b);
+    });
+  return [for (final i in orden) puntuados[i]];
 }
 
 // Junta listas de resultados sin repetir el mismo video
