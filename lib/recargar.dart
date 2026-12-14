@@ -56,37 +56,17 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
     if (elegidas.isEmpty) return;
     if (!(_letra || _portada || _datos || _audio)) return;
 
-    final seguir = await showDialog<bool>(
-      context: context,
-      builder: (dialogo) => AlertDialog(
-        backgroundColor: colorBoton,
-        title: Text('Recargar ${textoCanciones(elegidas.length)}',
-            style: const TextStyle(color: colorTexto)),
-        content: SingleChildScrollView(
-          child: Text(
-            'Función experimental. Se busca con el título y el artista de '
-            'cada archivo, así que puede equivocarse, sobre todo si las '
-            'etiquetas están mal. Prueba primero con pocas canciones.\n\n'
-            '${_letra ? 'Las letras encontradas reemplazan a las que ya tenga la canción.\n' : ''}'
-            '${_portada ? 'La portada se cambia por la del catálogo (MP3, M4A y FLAC).\n' : ''}'
-            '${_datos ? 'El nombre, artista y álbum se reemplazan por los del catálogo.\n' : ''}'
-            '${_audio ? 'El audio se reemplaza solo si se encuentra una versión segura; si falla, queda el original.\n' : ''}',
-            style: const TextStyle(color: colorTextoSuave),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, true),
-            child: const Text('Recargar', style: TextStyle(color: colorAcento)),
-          ),
-        ],
-      ),
+    final seguir = await preguntar(
+      context,
+      titulo: 'Recargar ${textoCanciones(elegidas.length)}',
+      texto: 'Puede equivocarse. Se reemplaza:'
+          '${_letra ? '\n• La letra' : ''}'
+          '${_portada ? '\n• La portada' : ''}'
+          '${_datos ? '\n• Nombre, artista y álbum' : ''}'
+          '${_audio ? '\n• El audio, solo si hay una versión segura' : ''}',
+      si: 'Recargar',
     );
-    if (seguir != true || !mounted) return;
+    if (!seguir || !mounted) return;
 
     // Bajar audio usa yt-dlp: se pide el aviso legal y se prepara
     if (_audio) {
@@ -193,9 +173,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                         child: ListView(
                           children: [
                             const Text(
-                              'Experimental: vuelve a buscar la letra, la portada, '
-                              'el nombre y el álbum de canciones que ya tienes. Busca con el título y el '
-                              'artista del archivo y puede no ser exacta.',
+                              'Experimental: busca por título y artista, puede equivocarse.',
                               style: TextStyle(
                                   color: colorTextoSuave, fontSize: 14),
                             ),
@@ -207,7 +185,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                               'Recargar portada',
                               _portada,
                               () => setState(() => _portada = !_portada),
-                              nota: 'Solo MP3, M4A y FLAC pueden cambiar de portada',
+                              nota: 'Solo MP3, M4A y FLAC',
                             ),
                             const SizedBox(height: 6),
                             _fila(
@@ -222,8 +200,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                               _audio,
                               () => setState(() => _audio = !_audio),
                               nota: _audio
-                                  ? 'Vuelve a bajar el audio y reemplaza el archivo. '
-                                      'Si no hay una versión segura, no lo toca'
+                                  ? 'Reemplaza el archivo si hay una versión segura'
                                   : null,
                             ),
                             const SizedBox(height: 6),
