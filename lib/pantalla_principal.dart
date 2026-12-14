@@ -118,7 +118,7 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
               const SizedBox(height: 8),
               controles(),
               const SizedBox(height: 16),
-              botonVelocidad(),
+              barraInferior(),
               const SizedBox(height: 8),
             ],
           ),
@@ -397,6 +397,52 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
           ),
         ),
       ),
+    );
+  }
+
+  // [1x]  🔊 ──────────── 100%
+  Widget barraInferior() {
+    return Row(
+      children: [
+        botonVelocidad(),
+        const SizedBox(width: 4),
+        IconButton(
+          tooltip: r.volumen == 0 ? 'Quitar silencio' : 'Silenciar',
+          icon: Icon(
+            r.volumen == 0
+                ? Icons.volume_off
+                : r.volumen < 50
+                    ? Icons.volume_down
+                    : Icons.volume_up,
+            color: colorTextoSuave,
+          ),
+          onPressed: r.silenciar,
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 6,
+              activeTrackColor: const Color(0xFFA89990),
+              inactiveTrackColor: colorBoton,
+              thumbColor: const Color(0xFFDCD3CE),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+              trackShape: const RoundedRectSliderTrackShape(),
+            ),
+            child: Slider(
+              value: r.volumen,
+              max: 100,
+              onChanged: r.cambiarVolumen,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 48,
+          child: Text(
+            '${r.volumen.round()}%',
+            style: const TextStyle(color: colorTextoSuave, fontSize: 13),
+          ),
+        ),
+      ],
     );
   }
 }
