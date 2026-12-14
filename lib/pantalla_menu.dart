@@ -283,10 +283,8 @@ class _PantallaMenuState extends State<PantallaMenu> {
                                 shrinkWrap: true,
                                 physics: const NeverScrollableScrollPhysics(),
                                 buildDefaultDragHandles: false,
-                                onReorder: (viejo, nuevo) {
-                                  if (nuevo > viejo) nuevo--;
-                                  r.moverPlaylist(viejo, nuevo);
-                                },
+                                onReorderItem: (viejo, nuevo) =>
+                                    r.moverPlaylist(viejo, nuevo),
                                 children: [
                                   for (var i = 0; i < listas.length; i++)
                                     ReorderableDelayedDragStartListener(

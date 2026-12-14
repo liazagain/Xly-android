@@ -569,7 +569,7 @@ class _PantallaListaState extends State<PantallaLista> {
                     ],
                   ),
                 ),
-                if (derecha != null) derecha,
+                ?derecha,
               ],
             ),
           ),
@@ -691,10 +691,9 @@ class _PantallaListaState extends State<PantallaLista> {
           cuerpo = ReorderableListView.builder(
             buildDefaultDragHandles: false,
             itemCount: visibles.length,
-            onReorder: (viejo, nuevo) {
-              if (nuevo > viejo) nuevo--;
-              r.reordenarPlaylist(playlist, viejo, nuevo);
-            },
+            // onReorderItem ya ajusta la posición nueva al quitar la vieja
+            onReorderItem: (viejo, nuevo) =>
+                r.reordenarPlaylist(playlist, viejo, nuevo),
             itemBuilder: (context, i) => ReorderableDelayedDragStartListener(
               key: ValueKey(visibles[i].ruta),
               index: i,
