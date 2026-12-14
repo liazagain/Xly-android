@@ -5,7 +5,7 @@ import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:media_kit/media_kit.dart';
+import 'package:media_kit/media_kit.dart' hide Playlist; // tenemos la nuestra
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'elegir_musica.dart';
