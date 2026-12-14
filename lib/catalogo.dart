@@ -166,6 +166,8 @@ List<PistaCatalogo> mejoresPistas(
     if (p.titulo.isEmpty || p.portadaUrl == null) continue;
     // Fuera lo que no comparte casi ninguna palabra con lo escrito
     if (parecido(nConsulta, '${p.titulo} ${p.artistasJuntos}') < 0.5) continue;
+    // Si escribiste el nombre de la canción, el título tiene que parecerse
+    if (nCancion.isNotEmpty && parecido(nCancion, tituloBase(p.titulo)) < 0.5) continue;
     puntuadas.add((
       pista: p,
       puntos: _puntuar(p, i,
