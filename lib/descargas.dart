@@ -122,17 +122,9 @@ class _InterruptorAvisosState extends State<InterruptorAvisos> {
       activeThumbColor: colorAcento,
       title: const Text('Notificaciones de descargas',
           style: TextStyle(color: colorTexto)),
-      subtitle: Text(
-        _problema.isNotEmpty
-            ? _problema
-            : _activo
-                ? 'Muestra el avance y avisa al terminar'
-                : 'Sin avisos. Las descargas siguen en segundo plano con una '
-                    'notificación mínima que Android exige',
-        style: TextStyle(
-          color: _problema.isNotEmpty ? colorFavorito : colorTextoSuave,
-        ),
-      ),
+      subtitle: _problema.isEmpty
+          ? null
+          : Text(_problema, style: const TextStyle(color: colorFavorito)),
       value: _activo,
       onChanged: _cambiar,
     );
@@ -176,12 +168,8 @@ class _InterruptorElegirState extends State<InterruptorElegir> {
       activeThumbColor: colorAcento,
       title: const Text('Elegir antes de descargar',
           style: TextStyle(color: colorTexto)),
-      subtitle: Text(
-        _activo
-            ? 'Al buscar por nombre muestra hasta 3 opciones con portada'
-            : 'Descarga directo la mejor coincidencia',
-        style: const TextStyle(color: colorTextoSuave),
-      ),
+      subtitle: const Text('Muestra hasta 3 resultados',
+          style: TextStyle(color: colorTextoSuave)),
       value: _activo,
       onChanged: _cambiar,
     );
@@ -459,38 +447,16 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     }
     final porBajar = lista.pistas.length - yaEstan - repetidas;
 
-    final acepta = await showDialog<bool>(
-      context: context,
-      builder: (dialogo) => AlertDialog(
-        backgroundColor: colorBoton,
-        title: Text('Importar "${lista.nombre}"',
-            style: const TextStyle(color: colorTexto)),
-        content: SingleChildScrollView(
-          child: Text(
-            '${textoCanciones(lista.pistas.length)} de ${lista.fuente.nombre}.\n\n'
-            'Se crea una playlist con ese nombre y se bajan $porBajar '
-            '(${_gestor.limite} a la vez).'
-            '${yaEstan > 0 ? '\n$yaEstan ya están en tu biblioteca: se agregan a la playlist sin bajarlas otra vez.' : ''}'
-            '${repetidas > 0 ? '\n$repetidas vienen repetidas en la lista y se omiten.' : ''}'
-            '${lista.truncada ? '\n\nSpotify solo deja leer las primeras 100 canciones de una lista.' : ''}'
-            '${lista.fuente == FuentePlaylist.spotify ? '\n\nCada canción se busca en YouTube por artista y título. '
-                'Las que no estén seguras quedan como "dudosas" para que elijas la versión.' : ''}',
-            style: const TextStyle(color: colorTextoSuave),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, true),
-            child: const Text('Importar', style: TextStyle(color: colorAcento)),
-          ),
-        ],
-      ),
+    final acepta = await preguntar(
+      context,
+      titulo: 'Importar "${lista.nombre}"',
+      texto: '${textoCanciones(lista.pistas.length)}. Se bajan $porBajar.'
+          '${yaEstan > 0 ? '\n$yaEstan ya las tienes.' : ''}'
+          '${repetidas > 0 ? '\n$repetidas repetidas se omiten.' : ''}'
+          '${lista.truncada ? '\nSpotify solo deja leer las primeras 100.' : ''}',
+      si: 'Importar',
     );
-    if (acepta != true || !mounted) return;
+    if (!acepta || !mounted) return;
 
     _gestor.importarPlaylist(
       lista: lista,
@@ -504,31 +470,15 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
   Future<void> _decidirImportacion(
       Importacion imp, DecisionImportacion decision) async {
     if (decision == DecisionImportacion.borrarTodo) {
-      final seguro = await showDialog<bool>(
-        context: context,
-        builder: (dialogo) => AlertDialog(
-          backgroundColor: colorBoton,
-          title: Text('¿Borrar "${imp.nombre}" y sus canciones?',
-              style: const TextStyle(color: colorTexto)),
-          content: Text(
-            'Se borra la playlist y las ${imp.descargadas.length} canciones que '
-            'bajó esta importación (también de la biblioteca). Las canciones '
-            'que ya tenías antes no se tocan.',
-            style: const TextStyle(color: colorTextoSuave),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogo, false),
-              child: const Text('Cancelar'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(dialogo, true),
-              child: const Text('Borrar', style: TextStyle(color: colorFavorito)),
-            ),
-          ],
-        ),
+      final seguro = await preguntar(
+        context,
+        titulo: '¿Borrar "${imp.nombre}" y sus canciones?',
+        texto: 'Se borran la playlist y las ${imp.descargadas.length} canciones '
+            'que bajó. Las que ya tenías no se tocan.',
+        si: 'Borrar',
+        colorSi: colorFavorito,
       );
-      if (seguro != true) return;
+      if (!seguro) return;
     }
     await _gestor.resolverImportacion(imp, decision);
   }
@@ -632,10 +582,8 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
   }
 
   String? get _notaFormato => switch (_formato) {
-        'ogg' => 'OGG: audio Opus, sin recodificar (buena calidad y poco peso). '
-            'La portada será la de YouTube: para la portada exacta usa MP3 o FLAC',
-        'flac' =>
-          'FLAC pesa mucho más y no mejora la calidad: el audio de origen ya viene comprimido',
+        'ogg' => 'La portada será la de YouTube',
+        'flac' => 'Pesa más y no mejora la calidad',
         _ => null,
       };
 
@@ -756,8 +704,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                 const Padding(
                                   padding: EdgeInsets.only(top: 4),
                                   child: Text(
-                                    'Más de 3 a la vez gasta más batería y datos, y puede '
-                                    'hacer que YouTube limite las descargas',
+                                    'Más de 3 gasta más y YouTube puede limitarte',
                                     style: TextStyle(
                                         color: colorTextoSuave, fontSize: 13),
                                   ),
@@ -857,7 +804,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                 padding: EdgeInsets.symmetric(vertical: 16),
                                 child: Text(
                                   'todo bien :3\n'
-                                  'Puedes salir de esta pantalla: las descargas siguen en segundo plano',
+                                  'Puedes salir, siguen bajando',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                       color: colorAcento, fontSize: 16),
@@ -900,8 +847,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                         ),
                         const SizedBox(height: 24),
                         const Text(
-                          'Descarga solo música que tengas derecho a guardar. '
-                          'Xly no tiene como objetivo piratear música.',
+                          'Descarga solo música que tengas derecho a guardar.',
                           style: TextStyle(
                               color: colorTextoSuave, fontSize: 13),
                         ),
@@ -928,7 +874,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                         ),
                         const SizedBox(height: 4),
                         const Text(
-                          'Si una descarga deja de funcionar, actualizar yt-dlp suele arreglarlo.',
+                          'Si algo falla, actualiza yt-dlp.',
                           style: TextStyle(
                               color: colorTextoSuave, fontSize: 13),
                         ),

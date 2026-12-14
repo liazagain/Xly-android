@@ -30,30 +30,36 @@ class _PantallaMenuState extends State<PantallaMenu> {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => pantalla));
   }
 
-  Future<void> _confirmarBorrar(BuildContext context, Playlist p) async {
-    final borrar = await showDialog<bool>(
+  // Al mantener pulsada una playlist: Editar o Borrar
+  Future<void> _accionesPlaylist(BuildContext context, Playlist p) async {
+    final accion = await showModalBottomSheet<String>(
       context: context,
-      builder: (dialogo) => AlertDialog(
-        backgroundColor: colorBoton,
-        title: Text('¿Borrar "${p.nombre}"?',
-            style: const TextStyle(color: colorTexto)),
-        content: const Text(
-          'Las canciones no se borran, solo la playlist.',
-          style: TextStyle(color: colorTextoSuave),
+      backgroundColor: colorFondo,
+      builder: (hoja) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit, color: colorTextoSuave),
+              title: const Text('Editar', style: TextStyle(color: colorTexto)),
+              onTap: () => Navigator.pop(hoja, 'editar'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: colorFavorito),
+              title: const Text('Borrar',
+                  style: TextStyle(color: colorFavorito)),
+              onTap: () => Navigator.pop(hoja, 'borrar'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, true),
-            child: const Text('Borrar', style: TextStyle(color: colorFavorito)),
-          ),
-        ],
       ),
     );
-    if (borrar == true) r.borrarPlaylist(p);
+    if (!context.mounted) return;
+    if (accion == 'editar') {
+      _abrir(context, PantallaEditarPlaylist(reproductor: r, playlist: p));
+    } else if (accion == 'borrar' && await confirmarBorrarPlaylist(context, p)) {
+      r.borrarPlaylist(p);
+    }
   }
 
   Widget _tarjetaPlaylist(BuildContext context, Playlist p,
@@ -73,25 +79,9 @@ class _PantallaMenuState extends State<PantallaMenu> {
                 child: Icon(Icons.drag_handle, color: colorTextoSuave),
               ),
             ]
-          : [
-              BotonPildora(
-                texto: 'editar',
-                compacto: true,
-                fondo: colorFondo,
-                onTap: () => _abrir(
-                  context,
-                  PantallaEditarPlaylist(reproductor: r, playlist: p),
-                ),
-              ),
-              const SizedBox(width: 6),
-              BotonPildora(
-                texto: 'borrar',
-                compacto: true,
-                fondo: colorFondo,
-                color: colorFavorito,
-                onTap: () => _confirmarBorrar(context, p),
-              ),
-            ],
+          : const [],
+      // Ordenando, mantener pulsada sirve para arrastrar
+      onLongPress: ordenando ? null : () => _accionesPlaylist(context, p),
       onTap: ordenando
           ? () {}
           : () => _abrir(
@@ -101,8 +91,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                   id: 'playlist:${p.id}',
                   titulo: p.nombre,
                   playlistId: p.id,
-                  mensajeVacio:
-                      'Playlist vacía. Usa "Editar playlist" para agregar canciones',
+                  mensajeVacio: 'Playlist vacía',
                 ),
               ),
     );
@@ -164,7 +153,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                   padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                   child: Column(
                     children: [
-                      // <  MENU            Config  Salir
+                      // <  MENU          Opciones  Salir
                       Row(
                         children: [
                           IconButton(
@@ -179,8 +168,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                           ),
                           const Spacer(),
                           BotonPildora(
-                            texto: 'Config',
-                            icono: Icons.settings,
+                            texto: 'Opciones',
                             onTap: () => showModalBottomSheet(
                               context: context,
                               backgroundColor: colorFondo,
@@ -239,7 +227,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                                   titulo: 'Favoritas',
                                   obtener: () => r.favoritasLista,
                                   mensajeVacio:
-                                      'Toca el corazón en el reproductor para guardar canciones aquí',
+                                      'Toca el corazón para guardar canciones aquí',
                                 ),
                               ),
                             ),
@@ -257,7 +245,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                                   obtener: () => r.masEscuchadas,
                                   permiteOrden: false,
                                   mensajeVacio:
-                                      'Aquí aparecerán las canciones que más reproduzcas',
+                                      'Todavía no hay nada',
                                 ),
                               ),
                             ),

@@ -12,8 +12,8 @@ import 'orden.dart';
 //  LISTA DE CANCIONES (la usan biblioteca, favoritas, playlists...)
 //   - Buscador y botón de orden que va rotando entre criterios
 //   - "Elegir": marca varias canciones para actuar sobre todas a la vez
-//   - Solo en playlists: "Editar playlist" (agregar canciones) y
-//     "Modo edición" (quitar con la X y reordenar arrastrando)
+//   - Solo en playlists: "Editar" (quitar con la X, reordenar arrastrando,
+//     cambiar nombre y canciones, o borrar la playlist)
 // =============================================================
 class PantallaLista extends StatefulWidget {
   const PantallaLista({
@@ -142,36 +142,17 @@ class _PantallaListaState extends State<PantallaLista> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(texto)));
   }
 
-  Future<bool> _confirmar(String titulo, String detalle, String boton) async {
-    final si = await showDialog<bool>(
-      context: context,
-      builder: (dialogo) => AlertDialog(
-        backgroundColor: colorBoton,
-        title: Text(titulo, style: const TextStyle(color: colorTexto)),
-        content: Text(detalle, style: const TextStyle(color: colorTextoSuave)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, false),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogo, true),
-            child: Text(boton, style: const TextStyle(color: colorFavorito)),
-          ),
-        ],
-      ),
-    );
-    return si == true;
-  }
-
   Future<void> _borrarDeBiblioteca(List<Cancion> canciones) async {
     if (canciones.isEmpty) return;
     final uno = canciones.length == 1;
-    final si = await _confirmar(
-      uno ? '¿Borrar "${canciones.first.titulo}"?' : '¿Borrar ${canciones.length} canciones?',
-      'Se borran de la biblioteca, de las playlists y de favoritas, junto con '
-          'la copia que guardó Xly. Tu archivo original no se toca.',
-      'Borrar',
+    final si = await preguntar(
+      context,
+      titulo: uno
+          ? '¿Borrar "${canciones.first.titulo}"?'
+          : '¿Borrar ${canciones.length} canciones?',
+      texto: 'Se quitan de Xly. Tu archivo original no se toca.',
+      si: 'Borrar',
+      colorSi: colorFavorito,
     );
     if (!si || !mounted) return;
     await r.quitarVariasDeBiblioteca(canciones);
@@ -277,6 +258,14 @@ class _PantallaListaState extends State<PantallaLista> {
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => PantallaEditarPlaylist(reproductor: r, playlist: p),
     ));
+  }
+
+  Future<void> _borrarPlaylist() async {
+    final p = _playlist;
+    if (p == null || !await confirmarBorrarPlaylist(context, p)) return;
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    r.borrarPlaylist(p);
   }
 
   // ---------- piezas de la pantalla ----------
@@ -767,17 +756,8 @@ class _PantallaListaState extends State<PantallaLista> {
                           children: [
                             Expanded(
                               child: _botonGrande(
-                                Icons.playlist_add,
-                                'Editar playlist',
-                                _editarPlaylist,
-                                colorTextoBoton: colorAcento,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _botonGrande(
-                                Icons.swap_vert,
-                                'Modo edición',
+                                Icons.edit,
+                                _editando ? 'Listo' : 'Editar',
                                 () => setState(() {
                                   _editando = !_editando;
                                   if (_editando) {
@@ -791,20 +771,41 @@ class _PantallaListaState extends State<PantallaLista> {
                           ],
                         ),
                       ],
-                      if (_editando)
+                      if (_editando) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _botonGrande(
+                                Icons.playlist_add,
+                                'Nombre y canciones',
+                                _editarPlaylist,
+                                colorTextoBoton: colorAcento,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _botonGrande(
+                                Icons.delete_outline,
+                                'Borrar playlist',
+                                _borrarPlaylist,
+                                colorTextoBoton: colorFavorito,
+                              ),
+                            ),
+                          ],
+                        ),
                         Padding(
                           padding: const EdgeInsets.only(top: 8),
                           child: Text(
                             _filtro.trim().isEmpty
-                                ? 'Toca la X para quitar una canción de la playlist '
-                                    '(no se borra de tu biblioteca). Mantén pulsada '
-                                    'una canción y arrástrala para cambiar su lugar.'
-                                : 'Borra la búsqueda para poder reordenar. La X sí funciona.',
+                                ? 'Mantén pulsada para mover'
+                                : 'Borra la búsqueda para mover',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                                 color: colorTextoSuave, fontSize: 13),
                           ),
                         ),
+                      ],
                       if (_eligiendo) ...[
                         const SizedBox(height: 8),
                         _filaElegir(visibles),

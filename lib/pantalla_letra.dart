@@ -50,14 +50,13 @@ class _PantallaLetraState extends State<PantallaLetra> {
     final texto = (portapapeles?.text ?? '').trim();
     final lineas = leerLineas(texto);
     if (lineas.isEmpty) {
-      _avisar('No hay nada copiado. Copia la letra y vuelve a tocar Pegar');
+      _avisar('No hay nada copiado');
       return;
     }
     if (_lineasDe(cancion).isNotEmpty &&
         !await preguntar(context,
             titulo: '¿Reemplazar la letra?',
-            texto: 'La letra actual de "${cancion.titulo}" se va a cambiar '
-                'por las ${lineas.length} líneas que copiaste.',
+            texto: 'Se cambia la letra de "${cancion.titulo}".',
             si: 'Reemplazar')) {
       return;
     }
@@ -66,15 +65,27 @@ class _PantallaLetraState extends State<PantallaLetra> {
     final guardada = await r.guardarLetra(
         cancion.ruta, conTiempo ? texto : escribirLetra(lineas));
     if (guardada && !conTiempo && mounted) {
-      _avisar('Letra pegada. Toca Re-sincronizar para ponerle los tiempos');
+      _avisar('Pegada. Toca Re-sincronizar');
     }
+  }
+
+  Future<void> _cargarArchivo(Cancion cancion) async {
+    if (_lineasDe(cancion).isNotEmpty &&
+        !await preguntar(context,
+            titulo: '¿Reemplazar la letra?',
+            texto: 'Se cambia la letra de "${cancion.titulo}".',
+            si: 'Elegir archivo')) {
+      return;
+    }
+    await r.cargarLetraManual();
   }
 
   Future<void> _borrar(Cancion cancion) async {
     final seguro = await preguntar(context,
         titulo: '¿Borrar la letra?',
-        texto: 'Se borra la letra de "${cancion.titulo}".',
-        si: 'Borrar');
+        texto: cancion.titulo,
+        si: 'Borrar',
+        colorSi: colorFavorito);
     if (seguro) await r.borrarLetra(cancion.ruta);
   }
 
@@ -144,6 +155,13 @@ class _PantallaLetraState extends State<PantallaLetra> {
                     ),
                     const SizedBox(width: 8),
                     BotonLetra(
+                      'Cargar .lrc',
+                      cancion == null ? null : () => _cargarArchivo(cancion),
+                    ),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    BotonLetra(
                       'Re-sincronizar',
                       lineas.isEmpty
                           ? null
@@ -190,7 +208,7 @@ class _PantallaLetraState extends State<PantallaLetra> {
     if (lineas.isEmpty) {
       return const Center(
         child: Text(
-          'Esta canción no tiene letra.\nCópiala y toca "Pegar letra".',
+          'Sin letra',
           textAlign: TextAlign.center,
           style: TextStyle(color: colorTextoSuave, fontSize: 16),
         ),
@@ -377,7 +395,7 @@ class _PantallaSincronizarState extends State<PantallaSincronizar> {
                   ),
                   const Align(
                     alignment: Alignment.centerLeft,
-                    child: Text('Marca cuando empiece a cantarse cada línea',
+                    child: Text('Marca al empezar cada línea',
                         style:
                             TextStyle(color: colorTextoSuave, fontSize: 13)),
                   ),
@@ -602,34 +620,6 @@ void mostrarEnPantalla(GlobalKey clave) {
       duration: const Duration(milliseconds: 250),
     );
   });
-}
-
-// Pregunta de sí o no. false = cancelar (o cerrar tocando fuera)
-Future<bool> preguntar(
-  BuildContext context, {
-  required String titulo,
-  required String texto,
-  required String si,
-}) async {
-  final respuesta = await showDialog<bool>(
-    context: context,
-    builder: (dialogo) => AlertDialog(
-      backgroundColor: colorBoton,
-      title: Text(titulo, style: const TextStyle(color: colorTexto)),
-      content: Text(texto, style: const TextStyle(color: colorTextoSuave)),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(dialogo, false),
-          child: const Text('Cancelar'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(dialogo, true),
-          child: Text(si, style: const TextStyle(color: colorAcento)),
-        ),
-      ],
-    ),
-  );
-  return respuesta == true;
 }
 
 // Al volver atrás con cambios sin guardar, pregunta antes de salir
