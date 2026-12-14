@@ -1770,6 +1770,7 @@ class PanelOpciones extends StatelessWidget {
                   onChanged: r.cambiarCambioDeTono,
                 ),
                 const InterruptorAvisos(),
+                const InterruptorElegir(),
                 ListTile(
                   leading: const Icon(Icons.refresh, color: colorTextoSuave),
                   title: const Text('Recargar música (experimental)',

@@ -135,6 +135,55 @@ class _InterruptorAvisosState extends State<InterruptorAvisos> {
 }
 
 // =============================================================
+//  OPCIONES: elegir antes de descargar
+// =============================================================
+
+// Interruptor para el panel de Opciones
+class InterruptorElegir extends StatefulWidget {
+  const InterruptorElegir({super.key});
+
+  @override
+  State<InterruptorElegir> createState() => _InterruptorElegirState();
+}
+
+class _InterruptorElegirState extends State<InterruptorElegir> {
+  bool _activo = true;
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) {
+        setState(() => _activo = prefs.getBool(claveElegirAntes) ?? true);
+      }
+    });
+  }
+
+  Future<void> _cambiar(bool valor) async {
+    setState(() => _activo = valor);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(claveElegirAntes, valor);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      activeThumbColor: colorAcento,
+      title: const Text('Elegir antes de descargar',
+          style: TextStyle(color: colorTexto)),
+      subtitle: Text(
+        _activo
+            ? 'Al buscar por nombre muestra hasta 3 opciones con portada'
+            : 'Descarga directo la mejor coincidencia',
+        style: const TextStyle(color: colorTextoSuave),
+      ),
+      value: _activo,
+      onChanged: _cambiar,
+    );
+  }
+}
+
+// =============================================================
 //  PANTALLA
 // =============================================================
 
@@ -614,8 +663,12 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                 const SizedBox(height: 8),
                                 for (final t in tareas)
                                   TarjetaTarea(
+                                    // la key evita que una tarjeta herede
+                                    // el estado de otra al agregar descargas
+                                    key: ValueKey(t.id),
                                     tarea: t,
                                     alCancelar: () => _gestor.cancelar(t),
+                                    alElegir: (o) => _gestor.elegir(t, o),
                                   ),
                               ],
                             );
@@ -670,10 +723,17 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
 
 // Una tarea de la cola (descarga o recarga) con su avance
 class TarjetaTarea extends StatelessWidget {
-  const TarjetaTarea({super.key, required this.tarea, required this.alCancelar});
+  const TarjetaTarea({
+    super.key,
+    required this.tarea,
+    required this.alCancelar,
+    this.alElegir,
+  });
 
   final TareaDescarga tarea;
   final VoidCallback alCancelar;
+  // Solo la pantalla Descargar lo usa (las recargas no preguntan)
+  final void Function(OpcionDescarga opcion)? alElegir;
 
   @override
   Widget build(BuildContext context) {
@@ -718,6 +778,8 @@ class TarjetaTarea extends StatelessWidget {
             padding: const EdgeInsets.only(right: 8),
             child: Text(t.mensaje, style: TextStyle(color: color, fontSize: 14)),
           ),
+          if (t.estado == EstadoDescarga.eligiendo && alElegir != null)
+            _ListaOpciones(opciones: t.opciones, alElegir: alElegir!),
           if (t.estado == EstadoDescarga.descargando) ...[
             const SizedBox(height: 8),
             Padding(
@@ -732,5 +794,109 @@ class TarjetaTarea extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+// Las opciones para elegir: portada, título, artista y duración
+class _ListaOpciones extends StatefulWidget {
+  const _ListaOpciones({required this.opciones, required this.alElegir});
+
+  final List<OpcionDescarga> opciones;
+  final void Function(OpcionDescarga opcion) alElegir;
+
+  @override
+  State<_ListaOpciones> createState() => _ListaOpcionesState();
+}
+
+class _ListaOpcionesState extends State<_ListaOpciones> {
+  @override
+  void initState() {
+    super.initState();
+    // La tarjeta queda debajo de los botones: se desliza hasta las opciones
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Scrollable.ensureVisible(
+        context,
+        duration: const Duration(milliseconds: 300),
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
+  }
+
+  String _duracion(int segundos) => segundos <= 0
+      ? ''
+      : '${segundos ~/ 60}:${(segundos % 60).toString().padLeft(2, '0')}';
+
+  Widget _sinPortada() => Container(
+        width: 56,
+        height: 56,
+        color: colorBoton,
+        child: const Icon(Icons.music_note, color: colorTextoSuave),
+      );
+
+  Widget _fila(OpcionDescarga o) {
+    final portada = o.portadaUrl;
+    final extra = [_duracion(o.duracion), o.detalle]
+        .where((x) => x.isNotEmpty)
+        .join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, right: 8),
+      child: Material(
+        color: colorFondo,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => widget.alElegir(o),
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: portada == null
+                      ? _sinPortada()
+                      : Image.network(
+                          portada,
+                          width: 56,
+                          height: 56,
+                          fit: BoxFit.cover,
+                          cacheHeight: 168, // no hace falta la imagen gigante
+                          errorBuilder: (_, _, _) => _sinPortada(),
+                        ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(o.titulo,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: colorTexto, fontSize: 15)),
+                      Text(o.artista,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: colorAcento, fontSize: 14)),
+                      Text(extra,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: colorTextoSuave, fontSize: 12)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(children: [for (final o in widget.opciones) _fila(o)]);
   }
 }

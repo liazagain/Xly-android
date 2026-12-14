@@ -23,12 +23,15 @@ import 'motor_descargas.dart';
 
 // Misma clave que usa la pantalla Descargar y Opciones
 const claveAvisarDescargas = 'descargaAvisar';
+// "Elegir antes de descargar" (se activa o desactiva en Opciones)
+const claveElegirAntes = 'descargaElegir';
 const _claveSimultaneas = 'descargasSimultaneas';
 const maximoSimultaneas = 5;
 
 enum EstadoDescarga {
   enCola,
   buscando,
+  eligiendo, // esperando a que la persona escoja una de las opciones
   descargando,
   procesando,
   lista,
@@ -55,6 +58,23 @@ class OpcionesRecarga {
   final bool reemplazarLetrasManuales;
 }
 
+// Una de las opciones que se muestran antes de descargar.
+// Viene del catálogo (pista) o, si ahí no hay, de YouTube (video).
+class OpcionDescarga {
+  const OpcionDescarga.catalogo(PistaCatalogo this.pista) : video = null;
+  const OpcionDescarga.youtube(InfoDescarga this.video) : pista = null;
+
+  final PistaCatalogo? pista;
+  final InfoDescarga? video;
+
+  String get titulo => pista?.titulo ?? limpiarTitulo(video!.titulo);
+  String get artista => pista?.artistasJuntos ?? limpiarArtista(video!.canal);
+  String? get portadaUrl => pista?.portadaUrl ?? video?.miniatura;
+  int get duracion => pista?.duracion ?? video!.duracion;
+  // Álbum si es del catálogo; si no, se avisa que es un video
+  String get detalle => pista?.album ?? 'Video de YouTube';
+}
+
 class TareaDescarga {
   TareaDescarga({
     required this.id,
@@ -77,17 +97,21 @@ class TareaDescarga {
   String mensaje = 'En cola';
   double progreso = 0; // 0 a 100
   bool cancelarPedido = false;
+  List<OpcionDescarga> opciones = const []; // para elegir antes de descargar
+  OpcionDescarga? elegida;
   String? idProceso; // id del yt-dlp que está corriendo ahora (para cancelarlo)
 
   bool get activa =>
       estado == EstadoDescarga.enCola ||
       estado == EstadoDescarga.buscando ||
+      estado == EstadoDescarga.eligiendo ||
       estado == EstadoDescarga.descargando ||
       estado == EstadoDescarga.procesando;
 
   bool get sePuedeCancelar =>
       estado == EstadoDescarga.enCola ||
       estado == EstadoDescarga.buscando ||
+      estado == EstadoDescarga.eligiendo ||
       estado == EstadoDescarga.descargando;
 
   bool get conError => estado == EstadoDescarga.fallo;
@@ -159,7 +183,10 @@ class GestorDescargas extends ChangeNotifier {
   void cancelar(TareaDescarga t) {
     if (!t.sePuedeCancelar) return;
     t.cancelarPedido = true;
-    if (t.estado == EstadoDescarga.enCola) {
+    // En cola o esperando elección no hay nada corriendo: se cancela ya
+    if (t.estado == EstadoDescarga.enCola ||
+        t.estado == EstadoDescarga.eligiendo) {
+      t.opciones = const [];
       t.estado = EstadoDescarga.cancelada;
       t.mensaje = 'Descarga cancelada';
       notifyListeners();
@@ -168,6 +195,18 @@ class GestorDescargas extends ChangeNotifier {
       if (proceso != null) unawaited(_motor.cancelar(proceso));
       // Si está buscando u ocupada con otra cosa, se revisa al terminar ese paso
     }
+  }
+
+  // La persona escogió una opción: la tarea vuelve a la cola para bajarse.
+  // Conserva su lugar, así que pasa antes que las que se pidieron después.
+  void elegir(TareaDescarga t, OpcionDescarga opcion) {
+    if (t.estado != EstadoDescarga.eligiendo) return;
+    t.elegida = opcion;
+    t.opciones = const [];
+    t.titulo = '${opcion.artista} - ${opcion.titulo}';
+    t.estado = EstadoDescarga.enCola;
+    t.mensaje = 'En cola';
+    _planificar();
   }
 
   void limpiarTerminadas() {
@@ -277,7 +316,10 @@ class GestorDescargas extends ChangeNotifier {
   // para todas las descargas que corren a la vez)
   Future<void> _mostrarServicio(bool avisar) async {
     final enCurso = tareas
-        .where((t) => t.activa && t.estado != EstadoDescarga.enCola)
+        .where((t) =>
+            t.activa &&
+            t.estado != EstadoDescarga.enCola &&
+            t.estado != EstadoDescarga.eligiendo)
         .toList();
     if (enCurso.isEmpty) return;
     final enCola = tareas.where((t) => t.estado == EstadoDescarga.enCola).length;
@@ -355,6 +397,44 @@ class GestorDescargas extends ChangeNotifier {
     );
   }
 
+  // ---------- elegir antes de descargar ----------
+
+  // Arma hasta 3 opciones: primero canciones del catálogo (portada exacta) y,
+  // si no alcanzan, se completa con videos de YouTube
+  Future<List<OpcionDescarga>> _buscarOpciones(String texto) async {
+    final partes = separarArtistaCancion(texto);
+    final pistas = await Catalogo.instancia.buscarOpciones(
+      artista: partes?.artista,
+      cancion: partes?.cancion,
+      texto: texto,
+    );
+    final opciones = [for (final p in pistas) OpcionDescarga.catalogo(p)];
+    if (opciones.length >= 3) return opciones;
+
+    final errores = <Object>[];
+    final videos = await _buscarSeguro(texto, errores);
+    opciones.addAll(
+      videos.take(3 - opciones.length).map(OpcionDescarga.youtube),
+    );
+    if (opciones.isEmpty) {
+      if (errores.isNotEmpty) throw errores.first;
+      throw 'No encontré resultados para "$texto"';
+    }
+    return opciones;
+  }
+
+  // Para un video concreto: solo se usa el catálogo si es claramente la misma
+  Future<PistaCatalogo?> _pistaDeVideo(InfoDescarga video) {
+    final tituloYT = tituloBase(video.titulo);
+    final dividido = separarArtistaCancion(tituloYT);
+    return Catalogo.instancia.buscarPista(
+      artista: dividido?.artista ?? limpiarArtista(video.canal),
+      cancion: dividido?.cancion ?? tituloYT,
+      duracionRef: video.duracion,
+      estricto: true,
+    );
+  }
+
   // ---------- una descarga completa ----------
 
   Future<void> _ejecutar(TareaDescarga t) async {
@@ -370,7 +450,30 @@ class GestorDescargas extends ChangeNotifier {
       await _mostrarServicio(avisar);
 
       final enlace = comoEnlace(t.texto);
-      final partes = enlace == null ? separarArtistaCancion(t.texto) : null;
+      final opcion = t.elegida;
+
+      // Con un enlace no se pregunta: ya apunta a un video concreto
+      if (enlace == null && opcion == null) {
+        final prefs = await SharedPreferences.getInstance();
+        if (prefs.getBool(claveElegirAntes) ?? true) {
+          _mensaje(t, 'Buscando opciones...');
+          final opciones = await _buscarOpciones(t.texto);
+          _revisarCancelacion(t);
+          t.opciones = opciones;
+          // Se libera el turno: mientras eliges, las demás siguen bajando
+          _estado(t, EstadoDescarga.eligiendo, 'Toca la canción que quieres');
+          if (avisar) {
+            unawaited(_motor.notificar(
+                titulo: 'Elige la canción', texto: t.texto));
+          }
+          return;
+        }
+      }
+
+      // Si ya elegiste, lo que escribiste deja de usarse para nombre y letra
+      final partes = enlace == null && opcion == null
+          ? separarArtistaCancion(t.texto)
+          : null;
 
       InfoDescarga elegido;
       PistaCatalogo? pista;
@@ -390,24 +493,24 @@ class GestorDescargas extends ChangeNotifier {
         );
         // Solo se usa el catálogo si es claramente la misma canción
         _mensaje(t, 'Buscando la portada exacta...');
-        final tituloYT = tituloBase(leida.titulo);
-        final dividido = separarArtistaCancion(tituloYT);
-        pista = await catalogo.buscarPista(
-          artista: dividido?.artista ?? limpiarArtista(leida.canal),
-          cancion: dividido?.cancion ?? tituloYT,
-          duracionRef: leida.duracion,
-          estricto: true,
-        );
+        pista = await _pistaDeVideo(elegido);
+        _revisarCancelacion(t);
+      } else if (opcion?.video != null) {
+        // ---- elegiste un video de YouTube: se baja justo ese ----
+        elegido = opcion!.video!;
+        _mensaje(t, 'Buscando la portada exacta...');
+        pista = await _pistaDeVideo(elegido);
         _revisarCancelacion(t);
       } else {
         // ---- "artista - canción" o texto libre ----
         // 1) El catálogo dice cuál es la canción exacta (nombre, artista, duración)
         _mensaje(t, 'Buscando la canción...');
-        pista = await catalogo.buscarPista(
-          artista: partes?.artista,
-          cancion: partes?.cancion,
-          texto: t.texto,
-        );
+        pista = opcion?.pista ??
+            await catalogo.buscarPista(
+              artista: partes?.artista,
+              cancion: partes?.cancion,
+              texto: t.texto,
+            );
         _revisarCancelacion(t);
         // 2) Con eso se busca en YouTube y se elige la versión oficial
         final artistasRef = pista?.artistas ?? [if (partes != null) partes.artista];
@@ -610,7 +713,7 @@ class GestorDescargas extends ChangeNotifier {
     } finally {
       _motor.olvidarProgreso(t.id);
       t.idProceso = null;
-      if (t.activa) {
+      if (t.activa && t.estado != EstadoDescarga.eligiendo) {
         // Por si algo salió por un camino no previsto: nunca dejar la tarea "colgada"
         _estado(t, EstadoDescarga.fallo, 'Falló la descarga');
       }
