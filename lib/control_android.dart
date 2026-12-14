@@ -20,14 +20,14 @@ class ControlAndroid extends BaseAudioHandler with SeekHandler {
       final bajar = evento.type == AudioInterruptionType.duck;
       if (evento.begin) {
         if (bajar) {
-          r.player.setVolume(30);
+          r.player.setVolume(r.volumen * 0.3);
         } else if (r.sonando) {
           _pausadoPorInterrupcion = true;
           r.pausar();
         }
       } else {
         if (bajar) {
-          r.player.setVolume(100);
+          r.player.setVolume(r.volumen);
         } else if (_pausadoPorInterrupcion &&
             evento.type == AudioInterruptionType.pause) {
           r.reanudar();

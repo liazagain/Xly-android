@@ -57,6 +57,7 @@ class Reproductor extends ChangeNotifier {
   final List<StreamSubscription> _avisos = [];
   final Random _azar = Random();
   SharedPreferences? _prefs;
+  Timer? _temporizadorVolumen;
   bool _bibliotecaLista = false; // true cuando ya se cargó la guardada
 
   // La pantalla pone aquí cómo mostrar errores
@@ -72,6 +73,9 @@ class Reproductor extends ChangeNotifier {
 
   Duration posicion = Duration.zero;
   Duration duracion = Duration.zero;
+
+  double volumen = 100;
+  double _volumenAntes = 100;
 
   bool aleatorio = false;
   Repetir repetir = Repetir.nada;
@@ -149,9 +153,8 @@ class Reproductor extends ChangeNotifier {
   Future<void> cargar() async {
     final prefs = _prefs = await SharedPreferences.getInstance();
 
-    // 1.5.1: ya no hay barra de volumen, se usa el del teléfono. Se borra el
-    // guardado para que nadie se quede con la app bajita o en silencio.
-    await prefs.remove('volumen');
+    volumen = prefs.getDouble('volumen') ?? 100;
+    player.setVolume(volumen);
     mostrarLetras = prefs.getBool('mostrarLetras') ?? true;
     cambiarTono = prefs.getBool('cambiarTono') ?? false;
     favoritas.addAll(prefs.getStringList('favoritas') ?? []);
@@ -810,7 +813,26 @@ class Reproductor extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ---------- Velocidad y modos ----------
+  // ---------- Volumen, velocidad y modos ----------
+
+  void cambiarVolumen(double valor) {
+    volumen = valor;
+    player.setVolume(valor);
+    // Guarda el volumen medio segundo después de que dejes de moverlo
+    _temporizadorVolumen?.cancel();
+    _temporizadorVolumen = Timer(const Duration(milliseconds: 500),
+        () => _prefs?.setDouble('volumen', valor));
+    notifyListeners();
+  }
+
+  void silenciar() {
+    if (volumen > 0) {
+      _volumenAntes = volumen;
+      cambiarVolumen(0);
+    } else {
+      cambiarVolumen(_volumenAntes == 0 ? 100 : _volumenAntes);
+    }
+  }
 
   Future<void> cambiarVelocidad(double valor) async {
     velocidad = valor;
