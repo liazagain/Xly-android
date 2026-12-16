@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'busqueda.dart' show normalizar;
+import 'buscador.dart';
 import 'main.dart';
 
 // =============================================================
@@ -29,20 +29,26 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
       TextEditingController(text: widget.playlist?.descripcion ?? '');
   late final Set<String> seleccion =
       <String>{...?widget.playlist?.rutas}; // rutas marcadas
-  String filtro = '';
+  final busqueda = ControladorBusqueda();
+
+  @override
+  void initState() {
+    super.initState();
+    busqueda.addListener(() => setState(() {}));
+  }
 
   @override
   void dispose() {
+    busqueda.dispose();
     nombre.dispose();
     descripcion.dispose();
     super.dispose();
   }
 
-  InputDecoration decoracion(String etiqueta, {Widget? icono}) {
+  InputDecoration decoracion(String etiqueta) {
     return InputDecoration(
       hintText: etiqueta,
-      hintStyle: const TextStyle(color: colorTextoSuave),
-      prefixIcon: icono,
+      hintStyle: TextStyle(color: colorTextoSuave),
       filled: true,
       fillColor: colorBoton,
       isDense: true,
@@ -53,7 +59,7 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: colorDurazno, width: 2),
+        borderSide: BorderSide(color: colorDurazno, width: 2),
       ),
     );
   }
@@ -86,13 +92,7 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
   Widget build(BuildContext context) {
     final r = widget.reproductor;
     final biblioteca = r.biblioteca;
-    final texto = normalizar(filtro);
-    final visibles = texto.isEmpty
-        ? biblioteca
-        : biblioteca
-            .where((c) =>
-                normalizar('${c.titulo} ${c.artista} ${c.album}').contains(texto))
-            .toList();
+    final visibles = busqueda.filtrarCanciones(r, biblioteca);
     // La portada de la playlist es el mosaico de sus canciones
     final paraMosaico = [
       for (final c in biblioteca)
@@ -112,7 +112,7 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
                     children: [
                       IconButton(
                         tooltip: 'Volver',
-                        icon: const Icon(Icons.arrow_back_ios_new,
+                        icon: Icon(Icons.arrow_back_ios_new,
                             color: colorTexto),
                         onPressed: () => Navigator.of(context).pop(),
                       ),
@@ -125,30 +125,27 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
                   const SizedBox(height: 8),
                   TextField(
                     controller: nombre,
-                    style: const TextStyle(color: colorTexto),
+                    style: TextStyle(color: colorTexto),
                     decoration: decoracion('Nombre'),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: descripcion,
-                    style: const TextStyle(color: colorTexto),
+                    style: TextStyle(color: colorTexto),
                     decoration: decoracion('Descripción (opcional)'),
                   ),
                   const SizedBox(height: 8),
-                  TextField(
-                    style: const TextStyle(color: colorTexto),
-                    decoration: decoracion(
-                      'Buscar canciones...',
-                      icono: const Icon(Icons.search, color: colorTextoSuave),
-                    ),
-                    onChanged: (v) => setState(() => filtro = v),
+                  Buscador(
+                    controlador: busqueda,
+                    pista: 'Buscar canciones...',
+                    universo: () => busqueda.universoDe(r).values.toList(),
                   ),
                   const SizedBox(height: 8),
                   Row(
                     children: [
                       Mosaico(canciones: paraMosaico, tamano: 40),
                       const SizedBox(width: 10),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Portada: mosaico con las canciones de la lista',
                           style: TextStyle(color: colorTextoSuave, fontSize: 13),
@@ -176,14 +173,14 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
                             ? '1 elegida'
                             : '${seleccion.length} elegidas',
                         style:
-                            const TextStyle(color: colorDurazno, fontSize: 15),
+                            TextStyle(color: colorDurazno, fontSize: 15),
                       ),
                     ],
                   ),
                   const SizedBox(height: 4),
                   Expanded(
                     child: biblioteca.isEmpty
-                        ? const Center(
+                        ? Center(
                             child: Padding(
                               padding: EdgeInsets.all(24),
                               child: Text(
@@ -206,13 +203,13 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
                                   c.titulo,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: colorTexto),
+                                  style: TextStyle(color: colorTexto),
                                 ),
                                 subtitle: Text(
                                   c.artista,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: colorTextoSuave),
+                                  style: TextStyle(color: colorTextoSuave),
                                 ),
                                 onChanged: (v) => setState(() {
                                   if (v == true) {

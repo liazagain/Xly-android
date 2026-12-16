@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'coincidencia.dart';
 import 'gestor_descargas.dart';
 import 'importar_playlist.dart';
 import 'main.dart';
@@ -47,9 +48,9 @@ Future<bool> confirmarAviso(BuildContext context) async {
     barrierDismissible: false,
     builder: (dialogo) => AlertDialog(
       backgroundColor: colorBoton,
-      title: const Text('Antes de descargar',
+      title: Text('Antes de descargar',
           style: TextStyle(color: colorTexto)),
-      content: const SingleChildScrollView(
+      content: SingleChildScrollView(
         child: Text(textoAviso, style: TextStyle(color: colorTextoSuave)),
       ),
       actions: [
@@ -59,7 +60,7 @@ Future<bool> confirmarAviso(BuildContext context) async {
         ),
         TextButton(
           onPressed: () => Navigator.pop(dialogo, true),
-          child: const Text('Entiendo', style: TextStyle(color: colorAcento)),
+          child: Text('Entiendo', style: TextStyle(color: colorAcento)),
         ),
       ],
     ),
@@ -120,7 +121,7 @@ class _InterruptorAvisosState extends State<InterruptorAvisos> {
   Widget build(BuildContext context) {
     return SwitchListTile(
       activeThumbColor: colorAcento,
-      title: const Text('Notificaciones de descargas',
+      title: Text('Notificaciones de descargas',
           style: TextStyle(color: colorTexto)),
       subtitle: _problema.isEmpty
           ? null
@@ -166,9 +167,9 @@ class _InterruptorElegirState extends State<InterruptorElegir> {
   Widget build(BuildContext context) {
     return SwitchListTile(
       activeThumbColor: colorAcento,
-      title: const Text('Elegir antes de descargar',
+      title: Text('Elegir antes de descargar',
           style: TextStyle(color: colorTexto)),
-      subtitle: const Text('Muestra hasta 3 resultados',
+      subtitle: Text('Muestra hasta 3 resultados',
           style: TextStyle(color: colorTextoSuave)),
       value: _activo,
       onChanged: _cambiar,
@@ -248,14 +249,14 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
       context: context,
       builder: (dialogo) => AlertDialog(
         backgroundColor: colorBoton,
-        title: const Text('Importación terminada',
+        title: Text('Importación terminada',
             style: TextStyle(color: colorTexto)),
         content: Text(
           '"${imp.nombre}": ${imp.enPlaylist} de ${imp.total} canciones.\n\n'
           '${imp.dudosas == 1 ? '1 quedó marcada como dudosa' : '${imp.dudosas} quedaron marcadas como dudosas'}: '
           'no estoy seguro de que sea la versión correcta. '
           '¿Las revisamos ahora? Para cada una te muestro 3 opciones.',
-          style: const TextStyle(color: colorTextoSuave),
+          style: TextStyle(color: colorTextoSuave),
         ),
         actions: [
           TextButton(
@@ -264,7 +265,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogo, true),
-            child: const Text('Revisar', style: TextStyle(color: colorAcento)),
+            child: Text('Revisar', style: TextStyle(color: colorAcento)),
           ),
         ],
       ),
@@ -392,17 +393,81 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
       return;
     }
 
+    // ¿Lo escrito es una canción que ya tienes?
+    final permitidas = <String>{};
+    final ya = _parecidas(texto).firstOrNull;
+    if (ya != null && ya.porcentaje >= umbralRepetida) {
+      final eleccion = await _preguntarSiRecargar(ya);
+      if (!mounted || eleccion == null) return;
+      if (eleccion) {
+        _gestor.encolarRecarga(
+          opciones: OpcionesRecarga(
+            canciones: [ya.cancion],
+            letra: _conLetra,
+            portada: true,
+            datos: true,
+            audio: true,
+            reemplazarLetrasManuales: false,
+          ),
+          reproductor: widget.reproductor,
+        );
+        _enlace.clear();
+        return;
+      }
+      permitidas.add(ya.cancion.ruta);
+    }
+
     _gestor.encolar(
       texto: texto,
       formato: _formato,
       conLetra: _conLetra,
       reproductor: widget.reproductor,
+      permitidas: permitidas,
     );
     _enlace.clear();
     _poner(() {
       _mensajeEsError = false;
       _mensaje = '';
     });
+  }
+
+  // Canciones de la biblioteca que se parecen a lo escrito (no a un enlace)
+  List<({Cancion cancion, int porcentaje})> _parecidas(String texto) =>
+      texto.contains('://') || reconocerEnlacePlaylist(texto.trim()) != null
+          ? const []
+          : widget.reproductor.parecidasATexto(texto.trim());
+
+  // true = recargar la mía, false = es otra, null = cancelar
+  Future<bool?> _preguntarSiRecargar(
+      ({Cancion cancion, int porcentaje}) ya) {
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogo) => AlertDialog(
+        backgroundColor: colorBoton,
+        title: Text('Ya la tienes (${ya.porcentaje}%)',
+            style: TextStyle(color: colorTexto)),
+        content: Text(
+          '${ya.cancion.artista} - ${ya.cancion.titulo}\n\n'
+          'Recargarla vuelve a bajar el audio, la portada y los datos. '
+          'Sigue en tus favoritas y playlists.',
+          style: TextStyle(color: colorTextoSuave),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo, false),
+            child: const Text('Es otra, descargar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo, true),
+            child: const Text('Recargar'),
+          ),
+        ],
+      ),
+    );
   }
 
   // ---------- importar una playlist ----------
@@ -433,18 +498,9 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
     });
 
     // Cuántas ya están en la biblioteca o vienen repetidas en la propia lista
-    final enBiblioteca = widget.reproductor.cancionesPorClave();
-    final vistas = <String>{};
-    var yaEstan = 0;
-    var repetidas = 0;
-    for (final p in lista.pistas) {
-      final clave = claveCancion(p.artista, p.titulo);
-      if (!vistas.add(clave)) {
-        repetidas++;
-      } else if (enBiblioteca.containsKey(clave)) {
-        yaEstan++;
-      }
-    }
+    final revisadas = _gestor.revisarLista(widget.reproductor, lista);
+    final yaEstan = revisadas.where((e) => e.existente != null).length;
+    final repetidas = revisadas.where((e) => e.repetida).length;
     final porBajar = lista.pistas.length - yaEstan - repetidas;
 
     final acepta = await preguntar(
@@ -604,7 +660,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                     children: [
                       IconButton(
                         tooltip: 'Volver',
-                        icon: const Icon(Icons.arrow_back_ios_new,
+                        icon: Icon(Icons.arrow_back_ios_new,
                             color: colorTexto),
                         onPressed: () => Navigator.of(context).pop(),
                       ),
@@ -624,14 +680,14 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                 enabled: !_preparando,
                                 keyboardType: TextInputType.text,
                                 textInputAction: TextInputAction.go,
-                                style: const TextStyle(color: colorTexto),
+                                style: TextStyle(color: colorTexto),
                                 onSubmitted: (_) => _descargar(),
                                 decoration: InputDecoration(
                                   filled: true,
                                   fillColor: colorBoton,
                                   hintText: 'Enlace, playlist o artista - canción',
                                   hintStyle:
-                                      const TextStyle(color: colorTextoSuave),
+                                      TextStyle(color: colorTextoSuave),
                                   contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 14, vertical: 14),
                                   enabledBorder: OutlineInputBorder(
@@ -644,7 +700,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                   ),
                                   focusedBorder: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(12),
-                                    borderSide: const BorderSide(
+                                    borderSide: BorderSide(
                                         color: colorDurazno, width: 2),
                                   ),
                                 ),
@@ -656,6 +712,31 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                               onTap: _preparando ? () {} : _pegar,
                             ),
                           ],
+                        ),
+                        // Mientras escribes: lo que ya tienes en tu biblioteca
+                        ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: _enlace,
+                          builder: (context, valor, _) => Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final e in _parecidas(valor.text))
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(
+                                    'Ya la tienes (${e.porcentaje}%): '
+                                    '${e.cancion.artista} - ${e.cancion.titulo}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: e.porcentaje >= umbralRepetida
+                                          ? colorDurazno
+                                          : colorTextoSuave,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 10),
                         Row(
@@ -671,7 +752,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                           const SizedBox(height: 6),
                           Text(nota,
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
+                              style: TextStyle(
                                   color: colorTextoSuave, fontSize: 13)),
                         ],
                         const SizedBox(height: 8),
@@ -688,7 +769,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                 padding: const EdgeInsets.only(left: 4, bottom: 6),
                                 child: Text(
                                   'Descargas a la vez: ${_gestor.limite}',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       color: colorTextoSuave, fontSize: 14),
                                 ),
                               ),
@@ -701,7 +782,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                 ],
                               ),
                               if (_gestor.limite > 3)
-                                const Padding(
+                                Padding(
                                   padding: EdgeInsets.only(top: 4),
                                   child: Text(
                                     'Más de 3 gasta más y YouTube puede limitarte',
@@ -800,7 +881,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                   _gestor.dudosas.isNotEmpty) {
                                 return const SizedBox.shrink();
                               }
-                              return const Padding(
+                              return Padding(
                                 padding: EdgeInsets.symmetric(vertical: 16),
                                 child: Text(
                                   'todo bien :3\n'
@@ -840,13 +921,16 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                                     tarea: t,
                                     alCancelar: () => _gestor.cancelar(t),
                                     alElegir: (o) => _gestor.elegir(t, o),
+                                    alRecargar: () =>
+                                        _gestor.recargarParecida(t),
+                                    alSerOtra: () => _gestor.esOtra(t),
                                   ),
                               ],
                             );
                           },
                         ),
                         const SizedBox(height: 24),
-                        const Text(
+                        Text(
                           'Descarga solo música que tengas derecho a guardar.',
                           style: TextStyle(
                               color: colorTextoSuave, fontSize: 13),
@@ -867,13 +951,13 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                               const SizedBox(width: 10),
                               if (_versionYtDlp.isNotEmpty)
                                 Text(_versionYtDlp,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                         color: colorTextoSuave, fontSize: 13)),
                             ],
                           ),
                         ),
                         const SizedBox(height: 4),
-                        const Text(
+                        Text(
                           'Si algo falla, actualiza yt-dlp.',
                           style: TextStyle(
                               color: colorTextoSuave, fontSize: 13),
@@ -898,9 +982,13 @@ class TarjetaTarea extends StatelessWidget {
     required this.tarea,
     required this.alCancelar,
     this.alElegir,
+    this.alRecargar,
+    this.alSerOtra,
   });
 
   final TareaDescarga tarea;
+  final VoidCallback? alRecargar; // ya tienes una parecida
+  final VoidCallback? alSerOtra;
   final VoidCallback alCancelar;
   // Solo la pantalla Descargar lo usa (las recargas no preguntan)
   final void Function(OpcionDescarga opcion)? alElegir;
@@ -930,14 +1018,14 @@ class TarjetaTarea extends StatelessWidget {
                   t.titulo,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: colorTexto, fontSize: 16),
+                  style: TextStyle(color: colorTexto, fontSize: 16),
                 ),
               ),
               if (t.sePuedeCancelar)
                 IconButton(
                   tooltip: 'Cancelar',
                   visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close, color: colorTextoSuave),
+                  icon: Icon(Icons.close, color: colorTextoSuave),
                   onPressed: alCancelar,
                 )
               else
@@ -948,7 +1036,18 @@ class TarjetaTarea extends StatelessWidget {
             padding: const EdgeInsets.only(right: 8),
             child: Text(t.mensaje, style: TextStyle(color: color, fontSize: 14)),
           ),
-          if (t.estado == EstadoDescarga.eligiendo && alElegir != null)
+          if (t.estado == EstadoDescarga.eligiendo && t.parecida != null)
+            Wrap(
+              children: [
+                TextButton(
+                    onPressed: alRecargar,
+                    child: const Text('Recargar la mía')),
+                TextButton(
+                    onPressed: alSerOtra,
+                    child: const Text('Es otra, descargar')),
+              ],
+            )
+          else if (t.estado == EstadoDescarga.eligiendo && alElegir != null)
             _ListaOpciones(opciones: t.opciones, alElegir: alElegir!),
           if (t.estado == EstadoDescarga.descargando) ...[
             const SizedBox(height: 8),
@@ -1001,7 +1100,7 @@ class _ListaOpcionesState extends State<_ListaOpciones> {
         width: 56,
         height: 56,
         color: colorBoton,
-        child: const Icon(Icons.music_note, color: colorTextoSuave),
+        child: Icon(Icons.music_note, color: colorTextoSuave),
       );
 
   Widget _fila(OpcionDescarga o) {
@@ -1042,17 +1141,17 @@ class _ListaOpcionesState extends State<_ListaOpciones> {
                       Text(o.titulo,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                               color: colorTexto, fontSize: 15)),
                       Text(o.artista,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                               color: colorAcento, fontSize: 14)),
                       Text(extra,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                               color: colorTextoSuave, fontSize: 12)),
                     ],
                   ),
@@ -1127,14 +1226,14 @@ class TarjetaImportacion extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.queue_music, color: colorDurazno),
+              Icon(Icons.queue_music, color: colorDurazno),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   imp.nombre,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                       color: colorTexto, fontSize: 17, fontWeight: FontWeight.bold),
                 ),
               ),
@@ -1142,7 +1241,7 @@ class TarjetaImportacion extends StatelessWidget {
                 IconButton(
                   tooltip: 'Cancelar importación',
                   visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close, color: colorTextoSuave),
+                  icon: Icon(Icons.close, color: colorTextoSuave),
                   onPressed: alCancelar,
                 ),
             ],
@@ -1150,7 +1249,7 @@ class TarjetaImportacion extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8, top: 2),
             child: Text(estado,
-                style: const TextStyle(color: colorAcento, fontSize: 15)),
+                style: TextStyle(color: colorAcento, fontSize: 15)),
           ),
           if (activa) ...[
             const SizedBox(height: 8),
@@ -1167,7 +1266,7 @@ class TarjetaImportacion extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(right: 8, top: 6),
               child: Text(resumen,
-                  style: const TextStyle(color: colorTextoSuave, fontSize: 14)),
+                  style: TextStyle(color: colorTextoSuave, fontSize: 14)),
             ),
           for (final t in fallidas.take(4))
             Padding(
@@ -1187,7 +1286,7 @@ class TarjetaImportacion extends StatelessWidget {
             ),
           if (esperaDecision) ...[
             const SizedBox(height: 10),
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(right: 8, bottom: 8),
               child: Text(
                 '¿Qué hacemos con lo que alcanzó a bajarse?',
@@ -1263,14 +1362,14 @@ class AvisoDudosas extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.help_outline, color: colorDurazno),
+          Icon(Icons.help_outline, color: colorDurazno),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               cuantas == 1
                   ? '1 canción dudosa: no estoy seguro de que sea la versión correcta'
                   : '$cuantas canciones dudosas: no estoy seguro de que sean las versiones correctas',
-              style: const TextStyle(color: colorTexto, fontSize: 14),
+              style: TextStyle(color: colorTexto, fontSize: 14),
             ),
           ),
           const SizedBox(width: 8),

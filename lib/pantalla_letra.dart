@@ -133,17 +133,17 @@ class _PantallaLetraState extends State<PantallaLetra> {
                     textAlign: TextAlign.center,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 18, color: colorTexto),
+                    style: TextStyle(fontSize: 18, color: colorTexto),
                   ),
                   Text(
                     cancion?.artista ?? '',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 14, color: colorTextoSuave),
                   ),
                   if (lineas.isNotEmpty && !sincronizada)
-                    const Text('Sin sincronizar',
+                    Text('Sin sincronizar',
                         style: TextStyle(fontSize: 13, color: colorDurazno)),
                   const SizedBox(height: 8),
                   Expanded(child: _letra(lineas, ahora)),
@@ -206,7 +206,7 @@ class _PantallaLetraState extends State<PantallaLetra> {
 
   Widget _letra(List<LineaEditable> lineas, int ahora) {
     if (lineas.isEmpty) {
-      return const Center(
+      return Center(
         child: Text(
           'Sin letra',
           textAlign: TextAlign.center,
@@ -238,7 +238,7 @@ class _PantallaLetraState extends State<PantallaLetra> {
 
   // 1:02   ⏮  ⏸  ⏭   2:50
   Widget _controles() {
-    const estilo = TextStyle(color: colorTextoSuave, fontSize: 13);
+    final estilo = TextStyle(color: colorTextoSuave, fontSize: 13);
     return Row(
       children: [
         Text(formato(r.posicion), style: estilo),
@@ -390,10 +390,10 @@ class _PantallaSincronizarState extends State<PantallaSincronizar> {
                     'SINCRONIZAR',
                     derecha: Text(
                       marcaDeTiempo(r.posicion),
-                      style: const TextStyle(color: colorDurazno, fontSize: 18),
+                      style: TextStyle(color: colorDurazno, fontSize: 18),
                     ),
                   ),
-                  const Align(
+                  Align(
                     alignment: Alignment.centerLeft,
                     child: Text('Marca al empezar cada línea',
                         style:
@@ -407,7 +407,7 @@ class _PantallaSincronizarState extends State<PantallaSincronizar> {
                               ? '¡Listo! Toca Guardar'
                               : 'Línea ${_sync.indice + 1} de '
                                   '${_sync.lineas.length}',
-                          style: const TextStyle(
+                          style: TextStyle(
                               color: colorDurazno, fontSize: 14),
                         ),
                       ),
@@ -545,19 +545,19 @@ class _PantallaEditarLetraState extends State<PantallaEditarLetra> {
                   controller: _campo,
                   focusNode: _foco,
                   enabled: _lineas.isNotEmpty,
-                  style: const TextStyle(color: colorTexto, fontSize: 18),
+                  style: TextStyle(color: colorTexto, fontSize: 18),
                   decoration: InputDecoration(
                     hintText: 'Escribe la línea...',
                     filled: true,
                     fillColor: colorBoton,
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: colorDurazno),
+                      borderSide: BorderSide(color: colorDurazno),
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(14),
                       borderSide:
-                          const BorderSide(color: colorDurazno, width: 2),
+                          BorderSide(color: colorDurazno, width: 2),
                     ),
                   ),
                   onChanged: (texto) => setState(() {
@@ -661,7 +661,7 @@ class EncabezadoLetra extends StatelessWidget {
       children: [
         IconButton(
           tooltip: 'Volver',
-          icon: const Icon(Icons.arrow_back, color: colorTexto),
+          icon: Icon(Icons.arrow_back, color: colorTexto),
           onPressed: () => Navigator.of(context).maybePop(),
         ),
         Expanded(
@@ -702,7 +702,7 @@ class ListaDeLineas extends StatelessWidget {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                   side: i == elegida
-                      ? const BorderSide(color: colorDurazno, width: 2)
+                      ? BorderSide(color: colorDurazno, width: 2)
                       : BorderSide.none,
                 ),
                 clipBehavior: Clip.antiAlias,
@@ -714,14 +714,14 @@ class ListaDeLineas extends StatelessWidget {
                       children: [
                         Text(
                           marcaDeTiempo(lineas[i].tiempo),
-                          style: const TextStyle(
+                          style: TextStyle(
                               color: colorDurazno, fontSize: 13),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
                             lineas[i].texto.isEmpty ? '♪' : lineas[i].texto,
-                            style: const TextStyle(
+                            style: TextStyle(
                                 color: colorTexto, fontSize: 14),
                           ),
                         ),
@@ -744,7 +744,7 @@ class BotonLetra extends StatelessWidget {
     this.onTap, {
     super.key,
     this.destacado = false,
-    this.color = colorTexto,
+    this.color,
     this.alto = 46,
     this.alApoyar,
   });
@@ -752,7 +752,7 @@ class BotonLetra extends StatelessWidget {
   final String texto;
   final VoidCallback? onTap; // null = desactivado
   final bool destacado; // fondo color durazno
-  final Color color;
+  final Color? color; // null = el de la paleta
   final double alto;
   final VoidCallback? alApoyar; // se llama apenas el dedo toca el botón
 
@@ -778,7 +778,7 @@ class BotonLetra extends StatelessWidget {
                   texto,
                   style: TextStyle(
                     fontSize: 16,
-                    color: destacado ? colorFondo : color,
+                    color: destacado ? colorFondo : color ?? colorTexto,
                   ),
                 ),
               ),

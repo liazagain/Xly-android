@@ -9,16 +9,16 @@ class BotonRedondo extends StatelessWidget {
     required this.icono,
     required this.tamano,
     required this.onTap,
-    this.color = colorTexto,
-    this.fondo = colorBoton,
+    this.color,
+    this.fondo,
     this.tooltip,
   });
 
   final IconData icono;
   final double tamano;
   final VoidCallback? onTap; // null = desactivado
-  final Color color;
-  final Color fondo;
+  final Color? color; // null = el de la paleta
+  final Color? fondo;
   final String? tooltip;
 
   @override
@@ -26,14 +26,14 @@ class BotonRedondo extends StatelessWidget {
     final boton = Opacity(
       opacity: onTap == null ? 0.4 : 1,
       child: Material(
-        color: fondo,
+        color: fondo ?? colorBoton,
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: SizedBox.square(
             dimension: tamano,
-            child: Icon(icono, color: color, size: tamano * 0.5),
+            child: Icon(icono, color: color ?? colorTexto, size: tamano * 0.5),
           ),
         ),
       ),
@@ -49,22 +49,22 @@ class BotonPildora extends StatelessWidget {
     required this.texto,
     required this.onTap,
     this.icono,
-    this.color = colorTexto,
-    this.fondo = colorBoton,
+    this.color,
+    this.fondo,
     this.compacto = false,
   });
 
   final String texto;
   final VoidCallback onTap;
   final IconData? icono;
-  final Color color;
-  final Color fondo;
+  final Color? color; // null = el de la paleta
+  final Color? fondo;
   final bool compacto;
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: fondo,
+      color: fondo ?? colorBoton,
       borderRadius: BorderRadius.circular(compacto ? 14 : 10),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -78,13 +78,13 @@ class BotonPildora extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icono != null) ...[
-                Icon(icono, size: 18, color: color),
+                Icon(icono, size: 18, color: color ?? colorTexto),
                 const SizedBox(width: 6),
               ],
               Text(
                 texto,
                 style: TextStyle(
-                  color: color,
+                  color: color ?? colorTexto,
                   fontSize: compacto ? 13 : 16,
                   fontWeight: FontWeight.bold,
                 ),
@@ -183,7 +183,7 @@ class TarjetaLista extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
           side: activa
-              ? const BorderSide(color: colorDurazno, width: 2)
+              ? BorderSide(color: colorDurazno, width: 2)
               : BorderSide.none,
         ),
         clipBehavior: Clip.antiAlias,
@@ -204,7 +204,7 @@ class TarjetaLista extends StatelessWidget {
                         titulo,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                           color: colorTexto,
@@ -215,7 +215,7 @@ class TarjetaLista extends StatelessWidget {
                         subtitulo,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 13, color: colorTextoSuave),
                       ),
                     ],
@@ -252,7 +252,7 @@ class Miniatura extends StatelessWidget {
               )
             : Container(
                 color: colorBoton,
-                child: const Icon(Icons.music_note, color: colorTextoSuave),
+                child: Icon(Icons.music_note, color: colorTextoSuave),
               ),
       ),
     );
@@ -265,15 +265,15 @@ Future<bool> preguntar(
   required String titulo,
   required String texto,
   required String si,
-  Color colorSi = colorAcento,
+  Color? colorSi,
 }) async {
   final respuesta = await showDialog<bool>(
     context: context,
     builder: (dialogo) => AlertDialog(
       backgroundColor: colorBoton,
-      title: Text(titulo, style: const TextStyle(color: colorTexto)),
+      title: Text(titulo, style: TextStyle(color: colorTexto)),
       content: SingleChildScrollView(
-        child: Text(texto, style: const TextStyle(color: colorTextoSuave)),
+        child: Text(texto, style: TextStyle(color: colorTextoSuave)),
       ),
       actions: [
         TextButton(
@@ -282,7 +282,7 @@ Future<bool> preguntar(
         ),
         TextButton(
           onPressed: () => Navigator.pop(dialogo, true),
-          child: Text(si, style: TextStyle(color: colorSi)),
+          child: Text(si, style: TextStyle(color: colorSi ?? colorAcento)),
         ),
       ],
     ),

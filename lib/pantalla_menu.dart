@@ -13,9 +13,10 @@ import 'pantalla_lista.dart';
 //  con el botón de orden (Personalizado, Por lista, Recientes, Antiguas).
 // =============================================================
 class PantallaMenu extends StatefulWidget {
-  const PantallaMenu({super.key, required this.reproductor});
+  const PantallaMenu({super.key, required this.reproductor, this.alVolver});
 
   final Reproductor reproductor;
+  final VoidCallback? alVolver; // cuando es una de las páginas de inicio
 
   @override
   State<PantallaMenu> createState() => _PantallaMenuState();
@@ -40,8 +41,8 @@ class _PantallaMenuState extends State<PantallaMenu> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(Icons.edit, color: colorTextoSuave),
-              title: const Text('Editar', style: TextStyle(color: colorTexto)),
+              leading: Icon(Icons.edit, color: colorTextoSuave),
+              title: Text('Editar', style: TextStyle(color: colorTexto)),
               onTap: () => Navigator.pop(hoja, 'editar'),
             ),
             ListTile(
@@ -73,7 +74,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
       mosaico: canciones,
       activa: r.listaActivaId == 'playlist:${p.id}',
       acciones: ordenando
-          ? const [
+          ? [
               Padding(
                 padding: EdgeInsets.only(right: 8),
                 child: Icon(Icons.drag_handle, color: colorTextoSuave),
@@ -158,9 +159,10 @@ class _PantallaMenuState extends State<PantallaMenu> {
                         children: [
                           IconButton(
                             tooltip: 'Volver',
-                            icon: const Icon(Icons.arrow_back_ios_new,
+                            icon: Icon(Icons.arrow_back_ios_new,
                                 color: colorTexto),
-                            onPressed: () => Navigator.of(context).pop(),
+                            onPressed: widget.alVolver ??
+                                () => Navigator.of(context).pop(),
                           ),
                           Text(
                             'MENU',

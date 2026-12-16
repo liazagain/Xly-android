@@ -53,6 +53,7 @@ class Cancion {
     this.album = '',
     this.portada,
     this.letra = const [],
+    this.duracion = 0,
   });
 
   final String ruta; // dónde está el archivo
@@ -61,6 +62,7 @@ class Cancion {
   final String album; // '' = sin álbum
   final Uint8List? portada; // la imagen en bytes (null = no tiene)
   final List<LineaLetra> letra; // vacía = sin letra
+  final int duracion; // segundos (0 = no se sabe)
 
   Cancion conLetra(List<LineaLetra> nueva) => Cancion(
         ruta: ruta,
@@ -69,6 +71,7 @@ class Cancion {
         album: album,
         portada: portada,
         letra: nueva,
+        duracion: duracion,
       );
 }
 
@@ -90,6 +93,7 @@ Cancion leerCancion(String ruta) {
   String? artista;
   String? album;
   Uint8List? portada;
+  var duracion = 0;
   try {
     // Nombre, artista y álbum se leen aparte: ver texto_etiquetas.dart
     final textos = leerTextosId3(File(ruta));
@@ -100,6 +104,7 @@ Cancion leerCancion(String ruta) {
     titulo ??= arreglarTexto(datos.title);
     artista ??= arreglarTexto(datos.artist);
     album ??= arreglarTexto(datos.album);
+    duracion = datos.duration?.inSeconds ?? 0;
     if (datos.pictures.isNotEmpty) portada = datos.pictures.first.bytes;
   } catch (_) {
     // Archivo sin etiquetas o formato raro: usamos el nombre del archivo
@@ -116,6 +121,7 @@ Cancion leerCancion(String ruta) {
     album: vacio(album) ? '' : album!.trim(),
     portada: portada,
     letra: buscarLrcJunto(ruta),
+    duracion: duracion,
   );
 }
 
