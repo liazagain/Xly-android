@@ -8,17 +8,20 @@ import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' hide Playlist; // tenemos la nuestra
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'coincidencia.dart';
 import 'elegir_musica.dart';
 import 'lrc.dart';
 import 'main.dart';
 import 'orden.dart';
-import 'playlists_externas.dart' show claveCancion;
 
 // =============================================================
 //  EL REPRODUCTOR (toda la lógica, separada de las pantallas)
 //  ChangeNotifier = avisa a las pantallas cuando algo cambia
 // =============================================================
 enum Repetir { nada, todas, una }
+
+// Dos canciones que parecen ser la misma ([a] es la más antigua)
+typedef ParRepetido = ({Cancion a, Cancion b, int porcentaje});
 
 class Reproductor extends ChangeNotifier {
   Reproductor() {
@@ -63,6 +66,15 @@ class Reproductor extends ChangeNotifier {
   // La pantalla pone aquí cómo mostrar errores
   void Function(String mensaje)? alError;
 
+  // ...y aquí cómo preguntar cuál conservar cuando hay repetidas
+  void Function(List<ParRepetido> pares)? alRepetidas;
+
+  // Parejas que la persona dijo que NO son la misma
+  final Set<String> _distintas = {};
+  final Map<String, Huella> _huellas = {};
+  String _ultimoTexto = '';
+  List<({Cancion cancion, int porcentaje})> _ultimasParecidas = const [];
+
   String? listaActivaId; // de qué lista viene la cola (para resaltarla)
   int? actual; // posición dentro de la cola (null = ninguna)
   bool sonando = false;
@@ -84,6 +96,7 @@ class Reproductor extends ChangeNotifier {
   double velocidad = 1.0;
   bool cambiarTono = false; // false = el tono se mantiene al cambiar velocidad
   bool mostrarLetras = true;
+  bool coloresDePortada = true;
 
   // true mientras se sincroniza: al terminar no pasa a la siguiente
   bool detenerAlTerminar = false;
@@ -157,6 +170,8 @@ class Reproductor extends ChangeNotifier {
     player.setVolume(volumen);
     mostrarLetras = prefs.getBool('mostrarLetras') ?? true;
     cambiarTono = prefs.getBool('cambiarTono') ?? false;
+    coloresDePortada = prefs.getBool('coloresDePortada') ?? true;
+    _distintas.addAll(prefs.getStringList('distintas') ?? []);
     favoritas.addAll(prefs.getStringList('favoritas') ?? []);
 
     try {
@@ -260,6 +275,7 @@ class Reproductor extends ChangeNotifier {
     p.setString('letras', jsonEncode(_letrasManuales));
     p.setString('fechas', jsonEncode(fechasAgregada));
     p.setString('ordenes', jsonEncode(_ordenes));
+    p.setStringList('distintas', _distintas.toList());
   }
 
   // ---------- Biblioteca ----------
@@ -274,9 +290,17 @@ class Reproductor extends ChangeNotifier {
     ]);
   }
 
-  // Las marcadas en la lista de música del teléfono
-  Future<void> agregarDelTelefono(List<AudioTelefono> elegidas) async {
+  // Las marcadas en la lista de música del teléfono.
+  // [reemplazan]: audio elegido -> canciones de Xly que sustituye
+  // [distintasDe]: audio elegido -> rutas u otros audios que NO son la misma
+  Future<void> agregarDelTelefono(
+    List<AudioTelefono> elegidas, {
+    Map<int, Set<String>> reemplazan = const {},
+    Map<int, Set<String>> distintasDeXly = const {},
+    Set<(int, int)> distintasEntreSi = const {},
+  }) async {
     if (leyendoArchivos) return;
+    final rutaDe = <int, String>{};
     await _copiarYAgregar([
       for (final a in elegidas)
         (
@@ -288,16 +312,38 @@ class Reproductor extends ChangeNotifier {
               await canalTelefono.invokeMethod(
                   'copiar', {'id': a.id, 'destino': destino.path});
             }
+            rutaDe[a.id] = destino.path;
             return destino.path;
           },
         ),
-    ]);
+    ], antesDeRevisar: () async {
+      distintasDeXly.forEach((id, rutas) {
+        final nueva = rutaDe[id];
+        if (nueva == null) return;
+        for (final otra in rutas) {
+          marcarDistintas(nueva, otra);
+        }
+      });
+      for (final (x, y) in distintasEntreSi) {
+        final a = rutaDe[x], b = rutaDe[y];
+        if (a != null && b != null) marcarDistintas(a, b);
+      }
+      for (final MapEntry(key: id, value: rutas) in reemplazan.entries) {
+        final nueva = biblioteca.where((c) => c.ruta == rutaDe[id]).firstOrNull;
+        if (nueva == null) continue;
+        for (final ruta in rutas) {
+          final vieja = biblioteca.where((c) => c.ruta == ruta).firstOrNull;
+          if (vieja != null) await conservar(nueva, vieja);
+        }
+      }
+    });
   }
 
   // Copia cada archivo por separado: si uno falla, los demás se agregan
   Future<void> _copiarYAgregar(
-    List<(String, Future<String> Function(Directory))> archivos,
-  ) async {
+    List<(String, Future<String> Function(Directory))> archivos, {
+    Future<void> Function()? antesDeRevisar,
+  }) async {
     if (archivos.isEmpty) return;
 
     leyendoArchivos = true;
@@ -338,25 +384,20 @@ class Reproductor extends ChangeNotifier {
       }
 
       if (rutas.isNotEmpty) {
-        final leidas = await leerEnSegundoPlano(rutas.toList());
-        // Las que ya están en la biblioteca (mismo artista y título) no se
-        // agregan: se borra la copia que acaba de hacerse (el original no se toca)
-        final claves = cancionesPorClave();
-        final nuevas = <Cancion>[];
-        for (final c in leidas) {
-          final clave = claveCancion(c.artista, c.titulo);
-          if (_artistaConocido(c) && claves.containsKey(clave)) {
+        // El mismo archivo con otro nombre no entra: se borra la copia que
+        // acaba de hacerse (el original no se toca)
+        for (final ruta in rutas.toList()) {
+          if (await _esCopiaExacta(ruta, rutas)) {
             repetidas++;
+            rutas.remove(ruta);
             try {
-              File(c.ruta).deleteSync();
-              final lrc = File('${sinExtension(c.ruta)}.lrc');
+              File(ruta).deleteSync();
+              final lrc = File('${sinExtension(ruta)}.lrc');
               if (lrc.existsSync()) lrc.deleteSync();
             } catch (_) {}
-            continue;
           }
-          claves[clave] = c;
-          nuevas.add(c);
         }
+        final nuevas = await leerEnSegundoPlano(rutas.toList());
         final ahora = DateTime.now().millisecondsSinceEpoch;
         for (final c in nuevas) {
           fechasAgregada.putIfAbsent(c.ruta, () => ahora);
@@ -364,6 +405,8 @@ class Reproductor extends ChangeNotifier {
         biblioteca.addAll(nuevas);
         if (listaActivaId == 'biblioteca') cola.addAll(nuevas);
         _guardar();
+        await antesDeRevisar?.call();
+        _preguntarRepetidas({for (final c in nuevas) c.ruta});
       }
     } catch (e) {
       alError?.call('No se pudieron agregar los archivos: $e');
@@ -374,17 +417,38 @@ class Reproductor extends ChangeNotifier {
     }
     if (repetidas > 0) {
       alError?.call(repetidas == 1
-          ? 'Esa canción ya estaba en la biblioteca, no se agregó otra vez'
-          : '$repetidas canciones ya estaban en la biblioteca, no se agregaron otra vez');
+          ? 'Un archivo era idéntico a una canción que ya tienes, no se agregó'
+          : '$repetidas archivos eran idénticos a canciones que ya tienes, no se agregaron');
     }
     avanceAgregar = '';
     leyendoArchivos = false;
     notifyListeners();
   }
 
+  // true si [ruta] es byte por byte otra canción que ya está (o que viene antes
+  // en la misma tanda)
+  Future<bool> _esCopiaExacta(String ruta, Set<String> tanda) async {
+    try {
+      final archivo = File(ruta);
+      final tamano = archivo.lengthSync();
+      Uint8List? bytes;
+      for (final otra in [
+        ...biblioteca.map((c) => c.ruta),
+        ...tanda.takeWhile((r) => r != ruta),
+      ]) {
+        final f = File(otra);
+        if (otra == ruta || !f.existsSync() || f.lengthSync() != tamano) continue;
+        bytes ??= await archivo.readAsBytes();
+        if (listEquals(bytes, await f.readAsBytes())) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   // Agrega a la biblioteca un archivo que ya está en la carpeta de la app
   // (por ejemplo, una descarga). Si tiene un .lrc con el mismo nombre, lo toma.
-  Future<void> agregarRuta(String ruta) async {
+  Future<void> agregarRuta(String ruta,
+      {Set<String> distintasDe = const {}}) async {
     if (biblioteca.any((c) => c.ruta == ruta)) return;
     try {
       final nuevas = await leerEnSegundoPlano([ruta]);
@@ -394,7 +458,11 @@ class Reproductor extends ChangeNotifier {
       }
       biblioteca.addAll(nuevas);
       if (listaActivaId == 'biblioteca') cola.addAll(nuevas);
+      for (final otra in distintasDe) {
+        marcarDistintas(ruta, otra);
+      }
       _guardar();
+      _preguntarRepetidas({ruta});
     } catch (e) {
       alError?.call('No se pudo agregar la canción: $e');
     }
@@ -423,6 +491,10 @@ class Reproductor extends ChangeNotifier {
     } catch (_) {}
     return '';
   }
+
+  // true si hay un archivo de letra (aunque todavía no tenga tiempos)
+  bool tieneArchivoLetra(String ruta) =>
+      File('${sinExtension(ruta)}.lrc').existsSync();
 
   // Guarda la letra junto a la canción. Queda marcada como "manual" para que
   // "Recargar música" no la pise (salvo que la persona lo pida).
@@ -463,6 +535,9 @@ class Reproductor extends ChangeNotifier {
       if (iCola != -1) cola[iCola] = nueva;
       final iBib = biblioteca.indexWhere((c) => c.ruta == ruta);
       if (iBib != -1) biblioteca[iBib] = nueva;
+      // El archivo cambió: se vuelve a comparar desde cero
+      _huellas.clear();
+      _ultimoTexto = '';
     } catch (e) {
       alError?.call('No se pudo actualizar la canción: $e');
     }
@@ -486,7 +561,13 @@ class Reproductor extends ChangeNotifier {
 
     // Borra la copia de la app (tu archivo original no se toca)
     try {
-      for (final ruta in [c.ruta, '${sinExtension(c.ruta)}.lrc']) {
+      // "x.mp3" y "x.m4a" comparten "x.lrc": no se borra si otra la usa
+      final letraEnUso =
+          biblioteca.any((x) => sinExtension(x.ruta) == sinExtension(c.ruta));
+      for (final ruta in [
+        c.ruta,
+        if (!letraEnUso) '${sinExtension(c.ruta)}.lrc',
+      ]) {
         final archivo = File(ruta);
         if (archivo.existsSync()) await archivo.delete();
       }
@@ -588,17 +669,153 @@ class Reproductor extends ChangeNotifier {
 
   // ---------- Comprobar repetidas ----------
 
-  bool _artistaConocido(Cancion c) =>
-      c.artista.trim().isNotEmpty && c.artista != 'Artista desconocido';
+  Huella huellaDe(Cancion c) {
+    final clave =
+        '${c.ruta}\n${c.titulo}\n${c.artista}\n${c.duracion}';
+    return _huellas.putIfAbsent(clave, () {
+      var tamano = 0;
+      try {
+        tamano = File(c.ruta).lengthSync();
+      } catch (_) {}
+      return huella(
+        titulo: c.titulo,
+        artista: c.artista,
+        duracion: c.duracion,
+        tamano: tamano,
+      );
+    });
+  }
 
-  // Las canciones de la biblioteca por artista + título (para saber si una ya está)
-  Map<String, Cancion> cancionesPorClave() {
-    final mapa = <String, Cancion>{};
+  String _clavePar(String a, String b) =>
+      a.compareTo(b) < 0 ? '$a\n$b' : '$b\n$a';
+
+  bool sonDistintas(String a, String b) => _distintas.contains(_clavePar(a, b));
+
+  void marcarDistintas(String a, String b) {
+    _distintas.add(_clavePar(a, b));
+    _guardar();
+    notifyListeners();
+  }
+
+  // Las parejas repetidas de la biblioteca; con [soloDe], solo las que
+  // incluyen alguna de esas rutas
+  List<ParRepetido> buscarRepetidas({Set<String>? soloDe}) {
+    final canciones = List<Cancion>.of(biblioteca);
+    return [
+      for (final (i, j, porcentaje)
+          in buscarPares([for (final c in canciones) huellaDe(c)]))
+        if ((soloDe == null ||
+                soloDe.contains(canciones[i].ruta) ||
+                soloDe.contains(canciones[j].ruta)) &&
+            !sonDistintas(canciones[i].ruta, canciones[j].ruta))
+          (a: canciones[i], b: canciones[j], porcentaje: porcentaje),
+    ];
+  }
+
+  void _preguntarRepetidas(Set<String> rutas) {
+    final pares = buscarRepetidas(soloDe: rutas);
+    if (pares.isNotEmpty) alRepetidas?.call(pares);
+  }
+
+  // Después de recargar, dos canciones pueden quedar iguales
+  void revisarRepetidas(String ruta) => _preguntarRepetidas({ruta});
+
+  bool sigueSiendoPar(ParRepetido p) =>
+      biblioteca.any((c) => c.ruta == p.a.ruta) &&
+      biblioteca.any((c) => c.ruta == p.b.ruta) &&
+      !sonDistintas(p.a.ruta, p.b.ruta);
+
+  // La canción de Xly que más se parece, si supera el umbral
+  ({Cancion cancion, int porcentaje})? parecidaA({
+    required String titulo,
+    required String artista,
+    int duracion = 0,
+    Set<String> menos = const {},
+  }) {
+    final buscada =
+        huella(titulo: titulo, artista: artista, duracion: duracion);
+    ({Cancion cancion, int porcentaje})? mejor;
     for (final c in biblioteca) {
-      if (!_artistaConocido(c)) continue;
-      mapa.putIfAbsent(claveCancion(c.artista, c.titulo), () => c);
+      if (menos.contains(c.ruta)) continue;
+      final p = coincidencia(buscada, huellaDe(c));
+      if (p >= umbralRepetida && p > (mejor?.porcentaje ?? 0)) {
+        mejor = (cancion: c, porcentaje: p);
+      }
+    }
+    return mejor;
+  }
+
+  // Las de Xly que se parecen a lo escrito en Descargar (de más a menos)
+  List<({Cancion cancion, int porcentaje})> parecidasATexto(String texto) {
+    if (texto.trim().length < 3) return const [];
+    // La pantalla lo pide en cada redibujo: se recuerda la última respuesta
+    final firma = '${biblioteca.length}\n$texto';
+    if (firma == _ultimoTexto) return _ultimasParecidas;
+    final comparar = comparadorTexto(texto);
+    final lista = [
+      for (final c in biblioteca)
+        (cancion: c, porcentaje: comparar(huellaDe(c))),
+    ].where((e) => e.porcentaje >= 60).toList()
+      ..sort((a, b) => b.porcentaje.compareTo(a.porcentaje));
+    _ultimoTexto = firma;
+    return _ultimasParecidas = lista.take(3).toList();
+  }
+
+  // En qué playlists está cada canción (para buscar con "!playlist")
+  Map<String, List<String>> listasPorRuta() {
+    final mapa = <String, List<String>>{};
+    for (final p in playlists) {
+      for (final ruta in p.rutas) {
+        mapa.putIfAbsent(ruta, () => []).add(p.nombre);
+      }
     }
     return mapa;
+  }
+
+  // Se queda [queda] y se quita [sale]. La que queda hereda el corazón, el
+  // lugar en las playlists, las veces escuchada, la fecha y la letra
+  Future<void> conservar(Cancion queda, Cancion sale) async {
+    if (queda.ruta == sale.ruta) return;
+    if (favoritas.contains(sale.ruta)) favoritas.add(queda.ruta);
+    for (final p in playlists) {
+      final i = p.rutas.indexOf(sale.ruta);
+      if (i == -1) continue;
+      if (p.rutas.contains(queda.ruta)) {
+        p.rutas.removeAt(i);
+      } else {
+        p.rutas[i] = queda.ruta;
+      }
+    }
+    final veces = reproducciones[sale.ruta] ?? 0;
+    if (veces > 0) {
+      reproducciones[queda.ruta] = (reproducciones[queda.ruta] ?? 0) + veces;
+    }
+    final fecha = fechasAgregada[sale.ruta];
+    if (fecha != null && fecha < (fechasAgregada[queda.ruta] ?? fecha + 1)) {
+      fechasAgregada[queda.ruta] = fecha;
+    }
+    final letra = textoLetra(sale.ruta);
+    if (letra.isNotEmpty && textoLetra(queda.ruta).isEmpty) {
+      await guardarLetra(queda.ruta, letra);
+      if (!_letrasManuales.containsKey(sale.ruta)) {
+        _letrasManuales.remove(queda.ruta);
+      }
+    }
+    // Si la que sale está en la cola, la otra toma su lugar
+    final i = cola.indexWhere((c) => c.ruta == sale.ruta);
+    if (i != -1 && !cola.any((c) => c.ruta == queda.ruta)) {
+      final actualizada =
+          biblioteca.where((c) => c.ruta == queda.ruta).firstOrNull ?? queda;
+      final seguir = i == actual && sonando;
+      if (i == actual) await player.stop();
+      cola[i] = actualizada;
+      if (i == actual) {
+        posicion = Duration.zero;
+        termino = true;
+        if (seguir) await reproducir(i);
+      }
+    }
+    await quitarDeBiblioteca(sale);
   }
 
   // ---------- Cambios de varias canciones a la vez ----------
@@ -865,6 +1082,12 @@ class Reproductor extends ChangeNotifier {
   void cambiarMostrarLetras(bool valor) {
     mostrarLetras = valor;
     _prefs?.setBool('mostrarLetras', valor);
+    notifyListeners();
+  }
+
+  void cambiarColoresDePortada(bool valor) {
+    coloresDePortada = valor;
+    _prefs?.setBool('coloresDePortada', valor);
     notifyListeners();
   }
 

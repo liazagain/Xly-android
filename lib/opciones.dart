@@ -5,6 +5,7 @@ import 'actualizador.dart';
 import 'descargas.dart';
 import 'main.dart';
 import 'recargar.dart';
+import 'repetidas.dart';
 
 // =============================================================
 //  OPCIONES (se abre con el botón ⚙ o desde el menú)
@@ -37,23 +38,30 @@ class PanelOpciones extends StatelessWidget {
                 ),
                 SwitchListTile(
                   activeThumbColor: colorAcento,
-                  title: const Text('Mostrar letras',
+                  title: Text('Mostrar letras',
                       style: TextStyle(color: colorTexto)),
                   value: r.mostrarLetras,
                   onChanged: r.cambiarMostrarLetras,
                 ),
                 SwitchListTile(
                   activeThumbColor: colorAcento,
-                  title: const Text('Cambiar tono con la velocidad',
+                  title: Text('Cambiar tono con la velocidad',
                       style: TextStyle(color: colorTexto)),
                   value: r.cambiarTono,
                   onChanged: r.cambiarCambioDeTono,
                 ),
+                SwitchListTile(
+                  activeThumbColor: colorAcento,
+                  title: Text('Colores según la portada',
+                      style: TextStyle(color: colorTexto)),
+                  value: r.coloresDePortada,
+                  onChanged: r.cambiarColoresDePortada,
+                ),
                 const InterruptorAvisos(),
                 const InterruptorElegir(),
                 ListTile(
-                  leading: const Icon(Icons.refresh, color: colorTextoSuave),
-                  title: const Text('Recargar música',
+                  leading: Icon(Icons.refresh, color: colorTextoSuave),
+                  title: Text('Recargar música',
                       style: TextStyle(color: colorTexto)),
                   onTap: () {
                     final actual = r.cancionActual;
@@ -70,17 +78,30 @@ class PanelOpciones extends StatelessWidget {
                   },
                 ),
                 ListTile(
+                  leading: Icon(Icons.content_copy,
+                      color: colorTextoSuave),
+                  title: Text('Buscar repetidas',
+                      style: TextStyle(color: colorTexto)),
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    nav.pop();
+                    nav.push(MaterialPageRoute(
+                      builder: (_) => PantallaRepetidas(reproductor: r),
+                    ));
+                  },
+                ),
+                ListTile(
                   leading:
-                      const Icon(Icons.system_update, color: colorTextoSuave),
-                  title: const Text('Buscar actualizaciones',
+                      Icon(Icons.system_update, color: colorTextoSuave),
+                  title: Text('Buscar actualizaciones',
                       style: TextStyle(color: colorTexto)),
                   onTap: () =>
                       buscarActualizacion(context, avisarSiempre: true),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.description_outlined,
+                  leading: Icon(Icons.description_outlined,
                       color: colorTextoSuave),
-                  title: const Text('Licencias',
+                  title: Text('Licencias',
                       style: TextStyle(color: colorTexto)),
                   onTap: () => showLicensePage(
                     context: context,
@@ -92,7 +113,7 @@ class PanelOpciones extends StatelessWidget {
                   future: PackageInfo.fromPlatform(),
                   builder: (context, datos) => Text(
                     'Xly ${datos.data?.version ?? ''}',
-                    style: const TextStyle(color: colorAcento, fontSize: 13),
+                    style: TextStyle(color: colorAcento, fontSize: 13),
                   ),
                 ),
                 const SizedBox(height: 12),

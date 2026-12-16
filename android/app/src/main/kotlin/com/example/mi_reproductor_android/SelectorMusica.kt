@@ -78,6 +78,7 @@ class SelectorMusica(private val actividad: Activity) {
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DURATION,
         )
         val lista = mutableListOf<Map<String, Any?>>()
         actividad.contentResolver.query(
@@ -96,6 +97,7 @@ class SelectorMusica(private val actividad: Activity) {
                         "titulo" to c.getString(2),
                         "artista" to c.getString(3),
                         "tamano" to c.getLong(4),
+                        "duracion" to c.getLong(5) / 1000, // viene en milisegundos
                     )
                 )
             }

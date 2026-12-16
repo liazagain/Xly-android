@@ -23,7 +23,7 @@ class PantallaArtistas extends StatelessWidget {
             title: Text('Artistas (${nombres.length})'),
           ),
           body: nombres.isEmpty
-              ? const Center(
+              ? Center(
                   child: Text(
                     'Agrega canciones para ver tus artistas',
                     style: TextStyle(color: colorTextoSuave),

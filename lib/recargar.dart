@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'buscador.dart';
 import 'descargas.dart';
 import 'gestor_descargas.dart';
 import 'main.dart';
@@ -39,6 +40,19 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
   bool _datos = true;
   bool _audio = false;
   bool _manuales = false;
+  final _busqueda = ControladorBusqueda();
+
+  @override
+  void initState() {
+    super.initState();
+    _busqueda.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _busqueda.dispose();
+    super.dispose();
+  }
 
   Reproductor get _r => widget.reproductor;
 
@@ -46,7 +60,10 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
     setState(() {
       _seleccion
         ..clear()
-        ..addAll(_r.biblioteca.where(regla).map((c) => c.ruta));
+        ..addAll(_busqueda
+            .filtrarCanciones(_r, _r.biblioteca)
+            .where(regla)
+            .map((c) => c.ruta));
     });
   }
 
@@ -123,7 +140,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
             child: Text(nota,
-                style: const TextStyle(color: colorTextoSuave, fontSize: 13)),
+                style: TextStyle(color: colorTextoSuave, fontSize: 13)),
           ),
       ],
     );
@@ -158,7 +175,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                         children: [
                           IconButton(
                             tooltip: 'Volver',
-                            icon: const Icon(Icons.arrow_back_ios_new,
+                            icon: Icon(Icons.arrow_back_ios_new,
                                 color: colorTexto),
                             onPressed: () => Navigator.of(context).pop(),
                           ),
@@ -172,7 +189,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                       Expanded(
                         child: ListView(
                           children: [
-                            const Text(
+                            Text(
                               'Experimental: busca por título y artista, puede equivocarse.',
                               style: TextStyle(
                                   color: colorTextoSuave, fontSize: 14),
@@ -215,6 +232,12 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                               style: estiloTitulo.copyWith(fontSize: 12),
                             ),
                             const SizedBox(height: 8),
+                            Buscador(
+                              controlador: _busqueda,
+                              universo: () =>
+                                  _busqueda.universoDe(_r).values.toList(),
+                            ),
+                            const SizedBox(height: 8),
                             Wrap(
                               spacing: 8,
                               runSpacing: 8,
@@ -243,7 +266,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                             ),
                             const SizedBox(height: 4),
                             if (canciones.isEmpty)
-                              const Padding(
+                              Padding(
                                 padding: EdgeInsets.symmetric(vertical: 24),
                                 child: Text(
                                   'Todavía no hay canciones en tu biblioteca',
@@ -251,7 +274,8 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                                   style: TextStyle(color: colorTextoSuave),
                                 ),
                               ),
-                            for (final c in canciones)
+                            for (final c
+                                in _busqueda.filtrarCanciones(_r, canciones))
                               CheckboxListTile(
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
@@ -271,7 +295,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                                   c.titulo,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       color: colorTexto, fontSize: 16),
                                 ),
                                 subtitle: Text(
@@ -280,7 +304,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                                   '${c.portada == null ? 'sin portada' : 'con portada'}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                       color: colorTextoSuave, fontSize: 13),
                                 ),
                               ),

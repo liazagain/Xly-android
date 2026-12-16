@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'busqueda.dart';
+import 'coincidencia.dart';
 import 'catalogo.dart';
 import 'etiquetas.dart';
 import 'letras.dart';
@@ -166,6 +167,10 @@ class TareaDescarga {
   double progreso = 0; // 0 a 100
   bool cancelarPedido = false;
   List<OpcionDescarga> opciones = const []; // para elegir antes de descargar
+  // Ya tienes una parecida: se espera a que la persona decida
+  ({Cancion cancion, int porcentaje})? parecida;
+  final Set<String> permitidas = {}; // rutas que dijo que son otra canción
+  Huella? huellaEnCurso; // para no bajar la misma dos veces a la vez
   OpcionDescarga? elegida;
   String? idProceso; // id del yt-dlp que está corriendo ahora (para cancelarlo)
 
@@ -238,6 +243,7 @@ class GestorDescargas extends ChangeNotifier {
     int indice = 0,
     ({String artista, String cancion})? partesFijas,
     int duracionRef = 0,
+    Set<String> permitidas = const {},
   }) {
     final tarea = TareaDescarga(
       id: '${DateTime.now().millisecondsSinceEpoch}_${_contador++}',
@@ -251,6 +257,7 @@ class GestorDescargas extends ChangeNotifier {
       partesFijas: partesFijas,
       duracionRef: duracionRef,
     );
+    tarea.permitidas.addAll(permitidas);
     importacion?.tareas.add(tarea);
     return _agregar(tarea);
   }
@@ -276,16 +283,15 @@ class GestorDescargas extends ChangeNotifier {
       total: lista.pistas.length,
     );
     importaciones.add(imp);
-    final enBiblioteca = reproductor.cancionesPorClave();
-    final vistas = <String>{};
+    final revisadas = revisarLista(reproductor, lista);
     for (var i = 0; i < lista.pistas.length; i++) {
       final p = lista.pistas[i];
-      final clave = claveCancion(p.artista, p.titulo);
-      if (!vistas.add(clave)) {
+      final revisada = revisadas[i];
+      if (revisada.repetida) {
         imp.repetidas++;
         continue;
       }
-      final existente = enBiblioteca[clave];
+      final existente = revisada.existente;
       if (existente != null) {
         imp.yaExistian++;
         _colocar(imp, i, existente.ruta);
@@ -310,6 +316,63 @@ class GestorDescargas extends ChangeNotifier {
     }
     notifyListeners();
     return imp;
+  }
+
+  // Para cada canción de la lista: si viene repetida o si ya la tienes
+  List<({bool repetida, Cancion? existente})> revisarLista(
+      Reproductor reproductor, PlaylistExterna lista) {
+    final huellas = [
+      for (final p in lista.pistas)
+        huella(titulo: p.titulo, artista: p.artista, duracion: p.duracion),
+    ];
+    final repetidas = <int>{};
+    for (final (i, j, _) in buscarPares(huellas)) {
+      repetidas.add(i > j ? i : j);
+    }
+    return [
+      for (final (i, p) in lista.pistas.indexed)
+        (
+          repetida: repetidas.contains(i),
+          existente: repetidas.contains(i)
+              ? null
+              : reproductor
+                  .parecidaA(
+                      titulo: p.titulo,
+                      artista: p.artista,
+                      duracion: p.duracion)
+                  ?.cancion,
+        ),
+    ];
+  }
+
+  // "Es otra canción": se baja de todos modos
+  void esOtra(TareaDescarga t) {
+    final p = t.parecida;
+    if (t.estado != EstadoDescarga.eligiendo || p == null) return;
+    t.permitidas.add(p.cancion.ruta);
+    t.parecida = null;
+    t.estado = EstadoDescarga.enCola;
+    t.mensaje = 'En cola';
+    _planificar();
+  }
+
+  // "Recargar la mía": en vez de bajar otra, se renueva la que ya está
+  void recargarParecida(TareaDescarga t) {
+    final p = t.parecida;
+    if (t.estado != EstadoDescarga.eligiendo || p == null) return;
+    t.parecida = null;
+    _estado(t, EstadoDescarga.omitida, 'Se recarga la que ya tenías');
+    encolarRecarga(
+      opciones: OpcionesRecarga(
+        canciones: [p.cancion],
+        letra: t.conLetra,
+        portada: true,
+        datos: true,
+        audio: true,
+        reemplazarLetrasManuales: false,
+      ),
+      reproductor: t.reproductor,
+    );
   }
 
   // Pone la canción en la playlist en el lugar que tenía en la lista original
@@ -431,6 +494,7 @@ class GestorDescargas extends ChangeNotifier {
     if (t.estado == EstadoDescarga.enCola ||
         t.estado == EstadoDescarga.eligiendo) {
       t.opciones = const [];
+      t.parecida = null;
       t.estado = EstadoDescarga.cancelada;
       t.mensaje = 'Descarga cancelada';
       notifyListeners();
@@ -851,19 +915,50 @@ class GestorDescargas extends ChangeNotifier {
         artistaClave = dividido?.artista ?? artistaVideo;
         tituloClave = dividido?.cancion ?? tituloVideo;
       }
-      final repetida = t.reproductor
-          .cancionesPorClave()[claveCancion(artistaClave, tituloClave)];
+      // Con el título tal cual del video, para no perder "(Live)", "Remix"...
+      final tituloComparar = (pista == null && partes == null)
+          ? (separarArtistaCancion(elegido.titulo)?.cancion ?? elegido.titulo)
+          : tituloClave;
+      final duracionNueva = pista?.duracion ?? elegido.duracion;
+      final repetida = t.reproductor.parecidaA(
+        titulo: tituloComparar,
+        artista: artistaClave,
+        duracion: duracionNueva,
+        menos: t.permitidas,
+      );
       if (repetida != null) {
         final imp = t.importacion;
-        if (imp != null) _colocar(imp, t.indiceImportacion, repetida.ruta);
-        _estado(
-          t,
-          EstadoDescarga.omitida,
-          'Ya estaba en tu biblioteca, no se bajó otra vez.\n'
-          'Si la quieres de nuevo (por ejemplo, otra versión), bórrala primero',
-        );
+        if (imp != null) {
+          _colocar(imp, t.indiceImportacion, repetida.cancion.ruta);
+          _estado(t, EstadoDescarga.omitida, 'Ya estaba en tu biblioteca');
+        } else {
+          // Se pregunta en la tarjeta: recargar, es otra o cancelar
+          t.parecida = repetida;
+          _estado(
+            t,
+            EstadoDescarga.eligiendo,
+            'Ya la tienes (${repetida.porcentaje}%): '
+            '${repetida.cancion.artista} - ${repetida.cancion.titulo}',
+          );
+        }
         return;
       }
+
+      // La misma canción pedida dos veces seguidas
+      final nuevaHuella = huella(
+        titulo: tituloComparar,
+        artista: artistaClave,
+        duracion: duracionNueva,
+      );
+      if (tareas.any((o) =>
+          o != t &&
+          o.activa &&
+          o.huellaEnCurso != null &&
+          coincidencia(o.huellaEnCurso!, nuevaHuella) >= umbralRepetida)) {
+        _estado(t, EstadoDescarga.omitida, 'Esa canción ya se está bajando');
+        return;
+      }
+      t.huellaEnCurso = nuevaHuella;
 
       // Si ya existe una canción con ese nombre (en cualquier formato), o otra
       // descarga lo está usando: "nombre (2)"
@@ -981,7 +1076,8 @@ class GestorDescargas extends ChangeNotifier {
         }
       }
 
-      await t.reproductor.agregarRuta(rutaFinal);
+      await t.reproductor
+          .agregarRuta(rutaFinal, distintasDe: t.permitidas);
       terminado = true;
 
       t.rutaFinal = rutaFinal;
@@ -1086,6 +1182,7 @@ class GestorDescargas extends ChangeNotifier {
         );
       }
       await t.reproductor.recargarArchivo(op.ruta);
+      t.reproductor.revisarRepetidas(op.ruta);
       _estado(t, EstadoDescarga.lista, 'Listo: versión cambiada');
     } on _Cancelada {
       _estado(t, EstadoDescarga.cancelada, 'Cancelado (la canción quedó como estaba)');
@@ -1289,6 +1386,8 @@ class GestorDescargas extends ChangeNotifier {
 
     if (letraNueva || portadaNueva || datosNuevos || audioNuevo) {
       await t.reproductor.recargarArchivo(ruta);
+      // Con los datos nuevos puede haber quedado igual a otra
+      if (datosNuevos || audioNuevo) t.reproductor.revisarRepetidas(ruta);
     }
     return (
       letra: letraNueva,

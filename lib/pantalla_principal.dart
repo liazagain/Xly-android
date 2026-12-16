@@ -3,10 +3,9 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'actualizador.dart';
 import 'main.dart';
+import 'paginas.dart';
 import 'pantalla_letra.dart';
-import 'pantalla_menu.dart';
 
 // Velocidades que aparecen en el menú del botón "1x"
 const velocidades = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -28,25 +27,7 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
 
   Reproductor get r => widget.reproductor;
 
-  @override
-  void initState() {
-    super.initState();
-    r.alError = (mensaje) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(mensaje)));
-    };
-    // Al abrir, mira si hay versión nueva (cuando la pantalla ya existe)
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) buscarActualizacion(context);
-    });
-  }
-
-  void abrirMenu() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => PantallaMenu(reproductor: r)),
-    );
-  }
+  void abrirMenu() => PantallaInicio.ir(paginaMenu);
 
   void abrirOpciones() {
     showModalBottomSheet(
@@ -111,7 +92,7 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
                 textAlign: TextAlign.center,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 18, color: colorTextoSuave),
+                style: TextStyle(fontSize: 18, color: colorTextoSuave),
               ),
               letraYCorazon(cancion),
               barraProgreso(),
@@ -134,12 +115,12 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
       children: [
         IconButton(
           tooltip: 'Menú',
-          icon: const Icon(Icons.menu, color: colorTexto, size: 28),
+          icon: Icon(Icons.menu, color: colorTexto, size: 28),
           onPressed: abrirMenu,
         ),
         IconButton(
           tooltip: 'Opciones',
-          icon: const Icon(Icons.settings, color: colorTextoSuave, size: 28),
+          icon: Icon(Icons.settings, color: colorTextoSuave, size: 28),
           onPressed: abrirOpciones,
         ),
       ],
@@ -280,11 +261,11 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
             children: [
               Text(
                 formato(Duration(milliseconds: valor.round())),
-                style: const TextStyle(color: colorTextoSuave, fontSize: 13),
+                style: TextStyle(color: colorTextoSuave, fontSize: 13),
               ),
               Text(
                 formato(r.duracion),
-                style: const TextStyle(color: colorTextoSuave, fontSize: 13),
+                style: TextStyle(color: colorTextoSuave, fontSize: 13),
               ),
             ],
           ),
@@ -367,7 +348,7 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
                 SizedBox(
                   width: 24,
                   child: v == r.velocidad
-                      ? const Icon(Icons.check, size: 18, color: colorDurazno)
+                      ? Icon(Icons.check, size: 18, color: colorDurazno)
                       : null,
                 ),
                 Text(
@@ -384,7 +365,7 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
         width: 44,
         height: 44,
         alignment: Alignment.center,
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           color: colorBoton,
           shape: BoxShape.circle,
         ),
@@ -439,7 +420,7 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
           width: 48,
           child: Text(
             '${r.volumen.round()}%',
-            style: const TextStyle(color: colorTextoSuave, fontSize: 13),
+            style: TextStyle(color: colorTextoSuave, fontSize: 13),
           ),
         ),
       ],

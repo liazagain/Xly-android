@@ -2,11 +2,12 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'busqueda.dart' show normalizar;
+import 'buscador.dart';
 import 'editar_playlist.dart';
 import 'elegir_musica.dart';
 import 'main.dart';
 import 'orden.dart';
+import 'paginas.dart';
 
 // =============================================================
 //  LISTA DE CANCIONES (la usan biblioteca, favoritas, playlists...)
@@ -26,6 +27,7 @@ class PantallaLista extends StatefulWidget {
     this.agregar = false, // muestra el botón + para agregar archivos
     this.permiteOrden = true, // false = el orden es fijo (ej. más escuchadas)
     this.mensajeVacio = 'No hay canciones todavía',
+    this.alVolver, // cuando es una de las páginas de inicio
   });
 
   final Reproductor reproductor;
@@ -36,19 +38,27 @@ class PantallaLista extends StatefulWidget {
   final bool agregar;
   final bool permiteOrden;
   final String mensajeVacio;
+  final VoidCallback? alVolver;
 
   @override
   State<PantallaLista> createState() => _PantallaListaState();
 }
 
 class _PantallaListaState extends State<PantallaLista> {
-  final _busqueda = TextEditingController();
-  String _filtro = '';
+  final _busqueda = ControladorBusqueda();
   bool _eligiendo = false;
   bool _editando = false;
   final Set<String> _marcadas = {}; // rutas elegidas
 
   Reproductor get r => widget.reproductor;
+
+  @override
+  void initState() {
+    super.initState();
+    _busqueda.addListener(_alBuscar);
+  }
+
+  void _alBuscar() => setState(() {});
 
   // La playlist se busca por id cada vez, porque al guardarla desde
   // "Editar playlist" se reemplaza por una copia nueva
@@ -91,14 +101,7 @@ class _PantallaListaState extends State<PantallaLista> {
   }
 
   List<Cancion> _visibles() {
-    var lista = _todas();
-    final texto = normalizar(_filtro);
-    if (texto.isNotEmpty) {
-      lista = lista
-          .where((c) =>
-              normalizar('${c.titulo} ${c.artista} ${c.album}').contains(texto))
-          .toList();
-    }
+    final lista = _busqueda.filtrarCanciones(r, _todas());
     return r.ordenarCanciones(lista, _ordenActivo);
   }
 
@@ -110,6 +113,7 @@ class _PantallaListaState extends State<PantallaLista> {
 
   void _irAlReproductor() {
     Navigator.of(context).popUntil((ruta) => ruta.isFirst);
+    PantallaInicio.ir(paginaReproductor);
   }
 
   void _reproducir(List<Cancion> lista, int indice) {
@@ -165,11 +169,11 @@ class _PantallaListaState extends State<PantallaLista> {
       context: context,
       builder: (dialogo) => AlertDialog(
         backgroundColor: colorBoton,
-        title: const Text('Nueva playlist', style: TextStyle(color: colorTexto)),
+        title: Text('Nueva playlist', style: TextStyle(color: colorTexto)),
         content: TextField(
           controller: controlador,
           autofocus: true,
-          style: const TextStyle(color: colorTexto),
+          style: TextStyle(color: colorTexto),
           decoration: const InputDecoration(hintText: 'Nombre'),
           onSubmitted: (v) => Navigator.pop(dialogo, v.trim()),
         ),
@@ -180,7 +184,7 @@ class _PantallaListaState extends State<PantallaLista> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(dialogo, controlador.text.trim()),
-            child: const Text('Crear', style: TextStyle(color: colorAcento)),
+            child: Text('Crear', style: TextStyle(color: colorAcento)),
           ),
         ],
       ),
@@ -212,18 +216,18 @@ class _PantallaListaState extends State<PantallaLista> {
               ),
             ),
             ListTile(
-              leading: const Icon(Icons.add, color: colorAcento),
-              title: const Text('Nueva playlist',
+              leading: Icon(Icons.add, color: colorAcento),
+              title: Text('Nueva playlist',
                   style: TextStyle(color: colorAcento)),
               onTap: () => Navigator.pop(hoja, 'nueva'),
             ),
             for (final p in destinos)
               ListTile(
-                leading: const Icon(Icons.queue_music, color: colorTextoSuave),
+                leading: Icon(Icons.queue_music, color: colorTextoSuave),
                 title: Text(p.nombre,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: colorTexto)),
+                    style: TextStyle(color: colorTexto)),
                 onTap: () => Navigator.pop(hoja, p),
               ),
           ],
@@ -270,35 +274,6 @@ class _PantallaListaState extends State<PantallaLista> {
 
   // ---------- piezas de la pantalla ----------
 
-  InputDecoration _decoracionBusqueda() {
-    return InputDecoration(
-      filled: true,
-      fillColor: colorBoton,
-      isDense: true,
-      hintText: 'Buscar...',
-      hintStyle: const TextStyle(color: colorTextoSuave),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      suffixIcon: _filtro.isEmpty
-          ? null
-          : IconButton(
-              tooltip: 'Borrar búsqueda',
-              icon: const Icon(Icons.clear, color: colorTextoSuave, size: 18),
-              onPressed: () {
-                _busqueda.clear();
-                setState(() => _filtro = '');
-              },
-            ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: colorDurazno, width: 2),
-      ),
-    );
-  }
-
   Widget _botonGrande(IconData icono, String texto, VoidCallback? onTap,
       {bool activo = false, bool principal = false, Color? colorTextoBoton}) {
     final fondo = principal || activo ? colorDurazno : colorBoton;
@@ -343,8 +318,8 @@ class _PantallaListaState extends State<PantallaLista> {
       children: [
         IconButton(
           tooltip: 'Volver',
-          icon: const Icon(Icons.arrow_back_ios_new, color: colorTexto),
-          onPressed: () => Navigator.of(context).pop(),
+          icon: Icon(Icons.arrow_back_ios_new, color: colorTexto),
+          onPressed: widget.alVolver ?? () => Navigator.of(context).pop(),
         ),
         Expanded(
           child: Text(
@@ -355,18 +330,18 @@ class _PantallaListaState extends State<PantallaLista> {
           ),
         ),
         if (enSonido && r.sonando)
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(right: 6),
             child: Icon(Icons.graphic_eq, color: colorAcento, size: 20),
           ),
         Text(
           textoCanciones(total),
-          style: const TextStyle(color: colorTextoSuave, fontSize: 13),
+          style: TextStyle(color: colorTextoSuave, fontSize: 13),
         ),
         if (widget.agregar) ...[
           const SizedBox(width: 8),
           r.leyendoArchivos
-              ? const Padding(
+              ? Padding(
                   padding: EdgeInsets.all(8),
                   child: SizedBox(
                     width: 20,
@@ -389,13 +364,12 @@ class _PantallaListaState extends State<PantallaLista> {
 
   Widget _filaBuscar() {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Expanded(
-          child: TextField(
-            controller: _busqueda,
-            style: const TextStyle(color: colorTexto),
-            decoration: _decoracionBusqueda(),
-            onChanged: (v) => setState(() => _filtro = v),
+          child: Buscador(
+            controlador: _busqueda,
+            universo: () => _busqueda.universoDe(r).values.toList(),
           ),
         ),
         if (widget.permiteOrden) ...[
@@ -425,7 +399,7 @@ class _PantallaListaState extends State<PantallaLista> {
         const Spacer(),
         Text(
           _marcadas.length == 1 ? '1 elegida' : '${_marcadas.length} elegidas',
-          style: const TextStyle(color: colorDurazno, fontSize: 15),
+          style: TextStyle(color: colorDurazno, fontSize: 15),
         ),
       ],
     );
@@ -450,7 +424,7 @@ class _PantallaListaState extends State<PantallaLista> {
             tooltip: 'Quitar de la playlist',
             onTap: () => r.quitarDePlaylist(playlist, c),
           ),
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(left: 6),
             child: Icon(Icons.drag_handle, color: colorTextoSuave),
           ),
@@ -463,12 +437,12 @@ class _PantallaListaState extends State<PantallaLista> {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (c.letra.isNotEmpty)
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(right: 4),
               child: Icon(Icons.lyrics_outlined, size: 18, color: colorTextoSuave),
             ),
           if (sonando && r.sonando)
-            const Icon(Icons.graphic_eq, color: colorAcento),
+            Icon(Icons.graphic_eq, color: colorAcento),
           if (_esBiblioteca) ...[
             const SizedBox(width: 4),
             BotonPildora(
@@ -499,7 +473,7 @@ class _PantallaListaState extends State<PantallaLista> {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
           side: sonando
-              ? const BorderSide(color: colorDurazno, width: 2)
+              ? BorderSide(color: colorDurazno, width: 2)
               : BorderSide.none,
         ),
         clipBehavior: Clip.antiAlias,
@@ -546,14 +520,14 @@ class _PantallaListaState extends State<PantallaLista> {
                         detalle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 13, color: colorTextoSuave),
+                        style: TextStyle(fontSize: 13, color: colorTextoSuave),
                       ),
                       if (c.album.isNotEmpty)
                         Text(
                           c.album,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12, color: colorTextoSuave),
+                          style: TextStyle(fontSize: 12, color: colorTextoSuave),
                         ),
                     ],
                   ),
@@ -579,9 +553,11 @@ class _PantallaListaState extends State<PantallaLista> {
                 size: 64, color: colorTextoSuave),
             const SizedBox(height: 12),
             Text(
-              sinResultados ? 'Nada coincide con "$_filtro"' : widget.mensajeVacio,
+              sinResultados
+                  ? 'Nada coincide con "${_busqueda.resumen}"'
+                  : widget.mensajeVacio,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: colorTextoSuave),
+              style: TextStyle(color: colorTextoSuave),
             ),
             if (!sinResultados && widget.agregar) ...[
               const SizedBox(height: 16),
@@ -670,7 +646,7 @@ class _PantallaListaState extends State<PantallaLista> {
         final playlist = _playlist;
         final enSonido = r.listaActivaId == widget.id;
         final puedeArrastrar =
-            _editando && playlist != null && _filtro.trim().isEmpty;
+            _editando && playlist != null && _busqueda.vacia;
 
         final Widget cuerpo;
         if (visibles.isEmpty) {
@@ -797,11 +773,11 @@ class _PantallaListaState extends State<PantallaLista> {
                         Padding(
                           padding: const EdgeInsets.only(top: 8),
                           child: Text(
-                            _filtro.trim().isEmpty
+                            _busqueda.vacia
                                 ? 'Mantén pulsada para mover'
                                 : 'Borra la búsqueda para mover',
                             textAlign: TextAlign.center,
-                            style: const TextStyle(
+                            style: TextStyle(
                                 color: colorTextoSuave, fontSize: 13),
                           ),
                         ),

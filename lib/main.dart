@@ -7,7 +7,7 @@ import 'package:media_kit/media_kit.dart' show MediaKit;
 import 'package:path_provider/path_provider.dart';
 
 import 'control_android.dart';
-import 'pantalla_principal.dart';
+import 'paginas.dart';
 import 'reproductor.dart';
 import 'tema.dart';
 
@@ -46,8 +46,11 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized(); // prepara Flutter antes de usar plugins
   MediaKit.ensureInitialized(); // enciende el motor de audio (MPV)
   registrarLicencias();
-  // Solo vertical: en horizontal la pantalla principal no cabe
-  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  // OJO: este main() también lo ejecuta el servicio de audio de Android
+  // SIN pantalla (por ejemplo, al tocar play en unos audífonos con la app
+  // cerrada). Ahí no hay Activity y cosas como SystemChrome fallan, lo que
+  // dejaba la app en blanco para siempre. Por eso la orientación (solo
+  // vertical) se fija en el AndroidManifest, no aquí.
 
   final reproductor = Reproductor();
   await reproductor.cargar(); // recupera biblioteca, playlists, favoritas...
@@ -67,13 +70,43 @@ Future<void> main() async {
     ),
   );
 
+  ColoresDePortada(reproductor);
   runApp(MiApp(reproductor: reproductor));
 }
 
-class MiApp extends StatelessWidget {
+class MiApp extends StatefulWidget {
   const MiApp({super.key, required this.reproductor});
 
   final Reproductor reproductor;
+
+  @override
+  State<MiApp> createState() => _MiAppState();
+}
+
+class _MiAppState extends State<MiApp> {
+  @override
+  void initState() {
+    super.initState();
+    paletaActual.addListener(_repintar);
+  }
+
+  @override
+  void dispose() {
+    paletaActual.removeListener(_repintar);
+    super.dispose();
+  }
+
+  // Los colores se leen al construir cada pieza: al cambiar la paleta hay que
+  // volver a construirlas todas, también las de las pantallas ya abiertas
+  void _repintar() {
+    void marcar(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(marcar);
+    }
+
+    setState(() {});
+    (context as Element).visitChildren(marcar);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -104,7 +137,7 @@ class MiApp extends StatelessWidget {
           brightness: Brightness.dark,
         ),
       ),
-      home: PantallaPrincipal(reproductor: reproductor),
+      home: PantallaInicio(reproductor: widget.reproductor),
     );
   }
 }

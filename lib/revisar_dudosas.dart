@@ -55,7 +55,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
             padding: const EdgeInsets.all(12),
             child: Row(
               children: [
-                const Icon(Icons.swap_horiz, color: colorAcento),
+                Icon(Icons.swap_horiz, color: colorAcento),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -65,7 +65,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                         info.titulo,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                             color: colorTexto,
                             fontSize: 16,
                             fontWeight: FontWeight.bold),
@@ -75,7 +75,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                         detalle,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                             color: colorTextoSuave, fontSize: 13),
                       ),
                     ],
@@ -110,7 +110,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                         children: [
                           IconButton(
                             tooltip: 'Volver',
-                            icon: const Icon(Icons.arrow_back_ios_new,
+                            icon: Icon(Icons.arrow_back_ios_new,
                                 color: colorTexto),
                             onPressed: () => Navigator.of(context).pop(),
                           ),
@@ -137,16 +137,16 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(Icons.check_circle_outline,
+                                Icon(Icons.check_circle_outline,
                                     size: 64, color: colorAcento),
                                 const SizedBox(height: 12),
-                                const Text(
+                                Text(
                                   'No quedan canciones por revisar',
                                   style: TextStyle(
                                       color: colorTexto, fontSize: 18),
                                 ),
                                 const SizedBox(height: 4),
-                                const Text(
+                                Text(
                                   'Las que cambiaste se están bajando en segundo plano',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: colorTextoSuave),
@@ -166,7 +166,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                             children: [
                               Text(
                                 t.titulo,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     color: colorTexto,
                                     fontSize: 20,
                                     fontWeight: FontWeight.bold),
@@ -177,7 +177,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                                   if ((t.pistaCatalogo?.duracion ?? t.duracionRef) > 0)
                                     'La canción original dura ${_duracion(t.pistaCatalogo?.duracion ?? t.duracionRef)}',
                                 ].join(' · '),
-                                style: const TextStyle(
+                                style: TextStyle(
                                     color: colorTextoSuave, fontSize: 14),
                               ),
                               const SizedBox(height: 12),
@@ -192,7 +192,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Text('LA QUE BAJÉ',
+                                    Text('LA QUE BAJÉ',
                                         style: TextStyle(
                                             color: colorDurazno, fontSize: 12)),
                                     const SizedBox(height: 4),
@@ -200,7 +200,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                                       t.descargada?.titulo ?? t.titulo,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                           color: colorTexto, fontSize: 16),
                                     ),
                                     Text(
@@ -211,7 +211,7 @@ class _PantallaDudosasState extends State<PantallaDudosas> {
                                             .isNotEmpty)
                                           _duracion(t.descargada!.duracion),
                                       ].join(' · '),
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                           color: colorTextoSuave, fontSize: 13),
                                     ),
                                     const SizedBox(height: 10),
