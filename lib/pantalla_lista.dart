@@ -7,7 +7,6 @@ import 'editar_playlist.dart';
 import 'elegir_musica.dart';
 import 'main.dart';
 import 'orden.dart';
-import 'paginas.dart';
 
 // =============================================================
 //  LISTA DE CANCIONES (la usan biblioteca, favoritas, playlists...)
@@ -28,6 +27,7 @@ class PantallaLista extends StatefulWidget {
     this.permiteOrden = true, // false = el orden es fijo (ej. más escuchadas)
     this.mensajeVacio = 'No hay canciones todavía',
     this.alVolver, // cuando es una de las páginas de inicio
+    this.irALaActual = false, // abrir ya bajada hasta la canción que suena
   });
 
   final Reproductor reproductor;
@@ -39,6 +39,7 @@ class PantallaLista extends StatefulWidget {
   final bool permiteOrden;
   final String mensajeVacio;
   final VoidCallback? alVolver;
+  final bool irALaActual;
 
   @override
   State<PantallaLista> createState() => _PantallaListaState();
@@ -49,6 +50,7 @@ class _PantallaListaState extends State<PantallaLista> {
   bool _eligiendo = false;
   bool _editando = false;
   final Set<String> _marcadas = {}; // rutas elegidas
+  final _desplazamiento = ScrollController();
 
   Reproductor get r => widget.reproductor;
 
@@ -56,6 +58,21 @@ class _PantallaListaState extends State<PantallaLista> {
   void initState() {
     super.initState();
     _busqueda.addListener(_alBuscar);
+    if (widget.irALaActual) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _bajarALaActual());
+    }
+  }
+
+  // Todas las filas miden lo mismo, así que se calcula dónde está
+  void _bajarALaActual() {
+    if (!mounted || !_desplazamiento.hasClients) return;
+    final visibles = _visibles();
+    final i = visibles.indexWhere((c) => c.ruta == r.cancionActual?.ruta);
+    if (i == -1) return;
+    final p = _desplazamiento.position;
+    final alto = (p.maxScrollExtent + p.viewportDimension) / visibles.length;
+    final centrada = i * alto - (p.viewportDimension - alto) / 2;
+    _desplazamiento.jumpTo(centrada.clamp(0.0, p.maxScrollExtent));
   }
 
   void _alBuscar() => setState(() {});
@@ -89,6 +106,7 @@ class _PantallaListaState extends State<PantallaLista> {
   @override
   void dispose() {
     _busqueda.dispose();
+    _desplazamiento.dispose();
     super.dispose();
   }
 
@@ -113,7 +131,6 @@ class _PantallaListaState extends State<PantallaLista> {
 
   void _irAlReproductor() {
     Navigator.of(context).popUntil((ruta) => ruta.isFirst);
-    PantallaInicio.ir(paginaReproductor);
   }
 
   void _reproducir(List<Cancion> lista, int indice) {
@@ -197,8 +214,8 @@ class _PantallaListaState extends State<PantallaLista> {
           if (_marcadas.contains(c.ruta)) c.ruta,
       ];
 
-  Future<void> _agregarAPlaylist() async {
-    final rutas = _rutasElegidas();
+  Future<void> _agregarAPlaylist([List<String>? solo]) async {
+    final rutas = solo ?? _rutasElegidas();
     if (rutas.isEmpty) return;
     final destinos = r.playlists.where((p) => p.id != widget.playlistId).toList();
     final elegido = await showModalBottomSheet<Object>(
@@ -443,16 +460,6 @@ class _PantallaListaState extends State<PantallaLista> {
             ),
           if (sonando && r.sonando)
             Icon(Icons.graphic_eq, color: colorAcento),
-          if (_esBiblioteca) ...[
-            const SizedBox(width: 4),
-            BotonPildora(
-              texto: 'borrar',
-              compacto: true,
-              fondo: colorFondo,
-              color: colorFavorito,
-              onTap: () => _borrarDeBiblioteca([c]),
-            ),
-          ],
           IconButton(
             tooltip: r.esFavorita(c) ? 'Quitar de favoritas' : 'Marcar como favorita',
             visualDensity: VisualDensity.compact,
@@ -462,6 +469,7 @@ class _PantallaListaState extends State<PantallaLista> {
             ),
             onPressed: () => r.alternarFavorita(c),
           ),
+          _menuCancion(c),
         ],
       );
     }
@@ -504,6 +512,7 @@ class _PantallaListaState extends State<PantallaLista> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
@@ -538,6 +547,50 @@ class _PantallaListaState extends State<PantallaLista> {
           ),
         ),
       ),
+    );
+  }
+
+  // ⋮ de cada canción
+  Widget _menuCancion(Cancion c) {
+    PopupMenuItem<String> opcion(String valor, IconData icono, String texto,
+            [Color? color]) =>
+        PopupMenuItem(
+          value: valor,
+          child: Row(
+            children: [
+              Icon(icono, size: 20, color: color ?? colorTextoSuave),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(texto,
+                    style: TextStyle(color: color ?? colorTexto)),
+              ),
+            ],
+          ),
+        );
+    return PopupMenuButton<String>(
+      tooltip: 'Más opciones',
+      color: colorBoton,
+      icon: Icon(Icons.more_vert, color: colorTextoSuave),
+      onSelected: (accion) {
+        switch (accion) {
+          case 'despues':
+            r.reproducirDespues(c);
+            _mensaje('Sonará a continuación');
+          case 'cola':
+            r.agregarACola(c);
+            _mensaje('Agregada al final de la cola');
+          case 'playlist':
+            _agregarAPlaylist([c.ruta]);
+          case 'borrar':
+            _borrarDeBiblioteca([c]);
+        }
+      },
+      itemBuilder: (context) => [
+        opcion('despues', Icons.playlist_play, 'Reproducir a continuación'),
+        opcion('cola', Icons.queue_music, 'Agregar a la cola'),
+        opcion('playlist', Icons.playlist_add, 'Agregar a playlist'),
+        opcion('borrar', Icons.delete_outline, 'Borrar de Xly', colorFavorito),
+      ],
     );
   }
 
@@ -585,7 +638,7 @@ class _PantallaListaState extends State<PantallaLista> {
         children: [
           Expanded(
             child: _botonGrande(
-                Icons.playlist_add, 'Playlist', hay ? _agregarAPlaylist : null),
+                Icons.playlist_add, 'Playlist', hay ? () => _agregarAPlaylist() : null),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -667,6 +720,11 @@ class _PantallaListaState extends State<PantallaLista> {
           );
         } else {
           cuerpo = ListView.builder(
+            controller: _desplazamiento,
+            // Fila de muestra: da la misma altura a todas
+            prototypeItem: _filaCancion(const [
+              Cancion(ruta: '', titulo: 'T', artista: 'A', album: 'B'),
+            ], 0, playlist),
             itemCount: visibles.length,
             itemBuilder: (context, i) => _filaCancion(visibles, i, playlist),
           );

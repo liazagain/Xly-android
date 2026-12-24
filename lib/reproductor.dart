@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' hide Playlist; // tenemos la nuestra
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'cache_biblioteca.dart';
 import 'coincidencia.dart';
 import 'elegir_musica.dart';
 import 'lrc.dart';
@@ -62,6 +63,11 @@ class Reproductor extends ChangeNotifier {
   SharedPreferences? _prefs;
   Timer? _temporizadorVolumen;
   bool _bibliotecaLista = false; // true cuando ya se cargó la guardada
+  // Se completa cuando ya se puede reproducir (biblioteca y sesión listas)
+  final Completer<void> _listo = Completer<void>();
+  bool _playEnEspera = false;
+  Timer? _temporizadorSesion;
+  String _ultimaCola = '';
 
   // La pantalla pone aquí cómo mostrar errores
   void Function(String mensaje)? alError;
@@ -90,6 +96,8 @@ class Reproductor extends ChangeNotifier {
   double _volumenAntes = 100;
 
   bool aleatorio = false;
+  // Con aleatorio, la cola está barajada; aquí se guarda su orden normal
+  List<String> _ordenNormal = [];
   Repetir repetir = Repetir.nada;
 
   // Opciones
@@ -97,6 +105,14 @@ class Reproductor extends ChangeNotifier {
   bool cambiarTono = false; // false = el tono se mantiene al cambiar velocidad
   bool mostrarLetras = true;
   bool coloresDePortada = true;
+  // Lo que tardan en sonar los audífonos (milisegundos), para la letra
+  int retrasoAudio = 0;
+
+  // Por dónde va lo que se está OYENDO (con audífonos lentos, va atrás)
+  Duration get posicionOida {
+    final oida = posicion - Duration(milliseconds: retrasoAudio);
+    return oida.isNegative ? Duration.zero : oida;
+  }
 
   // true mientras se sincroniza: al terminar no pasa a la siguiente
   bool detenerAlTerminar = false;
@@ -110,7 +126,7 @@ class Reproductor extends ChangeNotifier {
     if (cancion == null || cancion.letra.isEmpty) return null;
     String? texto;
     for (final linea in cancion.letra) {
-      if (linea.tiempo <= posicion) {
+      if (linea.tiempo <= posicionOida) {
         texto = linea.texto;
       } else {
         break;
@@ -171,6 +187,7 @@ class Reproductor extends ChangeNotifier {
     mostrarLetras = prefs.getBool('mostrarLetras') ?? true;
     cambiarTono = prefs.getBool('cambiarTono') ?? false;
     coloresDePortada = prefs.getBool('coloresDePortada') ?? true;
+    retrasoAudio = prefs.getInt('retrasoAudio') ?? 0;
     _distintas.addAll(prefs.getStringList('distintas') ?? []);
     favoritas.addAll(prefs.getStringList('favoritas') ?? []);
 
@@ -219,6 +236,7 @@ class Reproductor extends ChangeNotifier {
         .toList();
     if (rutas.isEmpty) {
       _bibliotecaLista = true;
+      _listo.complete();
     } else {
       unawaited(_cargarBiblioteca(rutas));
     }
@@ -228,7 +246,7 @@ class Reproductor extends ChangeNotifier {
     leyendoArchivos = true;
     notifyListeners();
     try {
-      var cargadas = await leerEnSegundoPlano(rutas);
+      var cargadas = await leerConCache(rutas);
       cargadas = [
         for (final c in cargadas)
           if (_letrasManuales.containsKey(c.ruta))
@@ -255,9 +273,90 @@ class Reproductor extends ChangeNotifier {
       } catch (_) {}
     }
     _bibliotecaLista = true;
+    try {
+      await _restaurarSesion();
+    } catch (_) {
+      // sin sesión guardada se empieza de cero, como antes
+    }
     leyendoArchivos = false;
+    _listo.complete();
     _guardar();
     notifyListeners();
+  }
+
+  // ---------- Dónde te quedaste ----------
+
+  // Cada cambio programa un guardado (como mucho uno cada 3 segundos)
+  @override
+  void notifyListeners() {
+    super.notifyListeners();
+    if (!_listo.isCompleted || _temporizadorSesion != null) return;
+    _temporizadorSesion = Timer(const Duration(seconds: 3), () {
+      _temporizadorSesion = null;
+      guardarSesion();
+    });
+  }
+
+  // También se llama al salir de la app, sin esperar al temporizador
+  void guardarSesion() {
+    final p = _prefs;
+    if (p == null || !_listo.isCompleted) return;
+    // La cola puede ser larga: solo se escribe si cambió
+    final datos = jsonEncode({
+      'cola': [for (final c in cola) c.ruta],
+      'ordenNormal': _ordenNormal,
+      'lista': listaActivaId,
+      'aleatorio': aleatorio,
+      'repetir': repetir.index,
+    });
+    if (datos != _ultimaCola) {
+      _ultimaCola = datos;
+      p.setString('sesionCola', datos);
+    }
+    final ruta = cancionActual?.ruta;
+    if (ruta == null) {
+      p.remove('sesionCancion');
+    } else {
+      p.setString('sesionCancion', ruta);
+      p.setInt('sesionPosicion', posicion.inMilliseconds);
+    }
+  }
+
+  Future<void> _restaurarSesion() async {
+    final p = _prefs;
+    final texto = p?.getString('sesionCola');
+    if (p == null || texto == null || cola.isNotEmpty) return;
+    final datos = jsonDecode(texto) as Map<String, dynamic>;
+    aleatorio = datos['aleatorio'] == true;
+    final modo = (datos['repetir'] as num?)?.toInt() ?? 0;
+    repetir = Repetir.values[modo.clamp(0, Repetir.values.length - 1)];
+    listaActivaId = datos['lista'] as String?;
+    _ordenNormal = List<String>.from(datos['ordenNormal'] as List? ?? []);
+    final porRuta = {for (final c in biblioteca) c.ruta: c};
+    cola.addAll([
+      for (final ruta in datos['cola'] as List)
+        if (porRuta[ruta] != null) porRuta[ruta]!,
+    ]);
+
+    final ruta = p.getString('sesionCancion');
+    final i = cola.indexWhere((c) => c.ruta == ruta);
+    if (i == -1) return;
+    actual = i;
+    final momento = Duration(milliseconds: p.getInt('sesionPosicion') ?? 0);
+    // Queda en pausa, en el mismo minuto (y no cuenta como reproducción)
+    await player.open(Media(cola[i].ruta, start: momento), play: false);
+    posicion = momento;
+  }
+
+  // Espera a que cargue la biblioteca. false = ya había otra pulsación de
+  // play esperando (así varias pulsaciones no se anulan entre sí)
+  Future<bool> _esperarCarga() async {
+    if (_listo.isCompleted) return true;
+    if (_playEnEspera) return false;
+    _playEnEspera = true;
+    await _listo.future;
+    _playEnEspera = false;
+    return true;
   }
 
   void _guardar() {
@@ -801,6 +900,8 @@ class Reproductor extends ChangeNotifier {
         _letrasManuales.remove(queda.ruta);
       }
     }
+    final lugarNormal = _ordenNormal.indexOf(sale.ruta);
+    if (lugarNormal != -1) _ordenNormal[lugarNormal] = queda.ruta;
     // Si la que sale está en la cola, la otra toma su lugar
     final i = cola.indexWhere((c) => c.ruta == sale.ruta);
     if (i != -1 && !cola.any((c) => c.ruta == queda.ruta)) {
@@ -921,12 +1022,41 @@ class Reproductor extends ChangeNotifier {
   // Pone una lista como cola y empieza por la canción [indice]
   Future<void> reproducirLista(
       String id, List<Cancion> lista, int indice) async {
-    if (lista.isEmpty) return;
+    if (lista.isEmpty || _cargando) return;
     cola
       ..clear()
       ..addAll(lista);
     listaActivaId = id;
+    if (aleatorio) {
+      actual = indice;
+      _barajar(); // la elegida queda primera
+      indice = 0;
+    }
     await reproducir(indice);
+  }
+
+  // Arma la lista aleatoria UNA vez: así se puede ir atrás y adelante
+  void _barajar() {
+    _ordenNormal = [for (final c in cola) c.ruta];
+    final sonandoAhora = cancionActual;
+    if (sonandoAhora != null) cola.removeAt(actual!);
+    cola.shuffle(_azar);
+    if (sonandoAhora != null) {
+      cola.insert(0, sonandoAhora);
+      actual = 0;
+    }
+  }
+
+  // Vuelve al orden normal sin cortar lo que suena
+  void _ordenar() {
+    final sonandoAhora = cancionActual?.ruta;
+    final lugar = {for (final (i, ruta) in _ordenNormal.indexed) ruta: i};
+    // Las agregadas después de barajar van al final
+    cola.sort((a, b) => (lugar[a.ruta] ?? lugar.length)
+        .compareTo(lugar[b.ruta] ?? lugar.length));
+    if (sonandoAhora != null) {
+      actual = cola.indexWhere((c) => c.ruta == sonandoAhora);
+    }
   }
 
   Future<void> reproducir(int indice) async {
@@ -954,10 +1084,12 @@ class Reproductor extends ChangeNotifier {
     if (biblioteca.isEmpty) return false;
     cola.addAll(biblioteca);
     listaActivaId = 'biblioteca';
+    if (aleatorio) _barajar();
     return true;
   }
 
   Future<void> playPausa() async {
+    if (!await _esperarCarga()) return;
     if (!_asegurarCola()) return;
     if (actual == null) {
       await reproducir(0);
@@ -980,13 +1112,6 @@ class Reproductor extends ChangeNotifier {
   int? _siguienteIndice({bool porFin = false}) {
     final total = cola.length;
     if (total == 0) return null;
-    if (aleatorio && total > 1) {
-      int i;
-      do {
-        i = _azar.nextInt(total);
-      } while (i == actual);
-      return i;
-    }
     final sig = (actual ?? -1) + 1;
     if (sig < total) return sig;
     if (porFin && repetir == Repetir.nada) return null;
@@ -994,6 +1119,7 @@ class Reproductor extends ChangeNotifier {
   }
 
   Future<void> siguiente() async {
+    if (!await _esperarCarga()) return;
     if (!_asegurarCola()) return;
     final i = _siguienteIndice();
     if (i != null) await reproducir(i);
@@ -1005,8 +1131,57 @@ class Reproductor extends ChangeNotifier {
       await player.seek(Duration.zero);
       return;
     }
+    await cancionAnterior();
+  }
+
+  // Va a la anterior de la cola sin reiniciar la actual (al deslizar)
+  Future<void> cancionAnterior() async {
+    if (actual == null) return;
     final total = cola.length;
     await reproducir((actual! - 1 + total) % total);
+  }
+
+  // La que está [paso] lugares antes o después en la cola (null = no hay)
+  Cancion? vecina(int paso) {
+    final total = cola.length;
+    if (actual == null || total < 2) return null;
+    return cola[(actual! + paso + total) % total];
+  }
+
+  // ---------- A continuación ----------
+
+  // Pone la canción justo después de la actual
+  void reproducirDespues(Cancion c) => _encolar(c, despues: true);
+
+  // La manda al final de la cola
+  void agregarACola(Cancion c) => _encolar(c, despues: false);
+
+  void _encolar(Cancion c, {required bool despues}) {
+    if (!_asegurarCola() || c.ruta == cancionActual?.ruta) return;
+    // Si ya estaba, se mueve: no aparece dos veces
+    final i = cola.indexWhere((x) => x.ruta == c.ruta);
+    if (i != -1) {
+      cola.removeAt(i);
+      if (actual != null && i < actual!) actual = actual! - 1;
+    }
+    cola.insert(
+        despues ? (actual == null ? 0 : actual! + 1) : cola.length, c);
+    notifyListeners();
+  }
+
+  Future<void> quitarDeCola(String ruta) async {
+    final i = cola.indexWhere((c) => c.ruta == ruta);
+    if (i == -1 || i == actual) return;
+    await _quitarDeCola(i);
+    notifyListeners();
+  }
+
+  // Solo mueve canciones que vienen después de la actual
+  void moverEnCola(int de, int a) {
+    if (de < 0 || de >= cola.length || de == actual) return;
+    final c = cola.removeAt(de);
+    cola.insert(a.clamp(0, cola.length), c);
+    notifyListeners();
   }
 
   Future<void> buscar(Duration momento) {
@@ -1091,8 +1266,19 @@ class Reproductor extends ChangeNotifier {
     notifyListeners();
   }
 
+  void cambiarRetrasoAudio(int ms) {
+    retrasoAudio = ms.clamp(-500, 1000);
+    _prefs?.setInt('retrasoAudio', retrasoAudio);
+    notifyListeners();
+  }
+
   void cambiarAleatorio() {
     aleatorio = !aleatorio;
+    if (aleatorio) {
+      _barajar();
+    } else {
+      _ordenar();
+    }
     notifyListeners();
   }
 

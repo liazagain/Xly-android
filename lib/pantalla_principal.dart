@@ -1,10 +1,10 @@
-import 'dart:math';
-
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'carrusel.dart';
 import 'main.dart';
 import 'paginas.dart';
+import 'pantalla_cola.dart';
 import 'pantalla_letra.dart';
 
 // Velocidades que aparecen en el menú del botón "1x"
@@ -22,12 +22,42 @@ class PantallaPrincipal extends StatefulWidget {
   State<PantallaPrincipal> createState() => _PantallaPrincipalState();
 }
 
-class _PantallaPrincipalState extends State<PantallaPrincipal> {
+class _PantallaPrincipalState extends State<PantallaPrincipal>
+    with SingleTickerProviderStateMixin {
   double? arrastre; // valor de la barra mientras la arrastras
+  // Cuántos píxeles se ha deslizado para cambiar de canción
+  late final _dedo = AnimationController.unbounded(vsync: this);
+  double _paso = 270; // distancia entre portadas (la mide el carrusel)
+  bool _cambiando = false; // mientras termina la animación
+
+  @override
+  void dispose() {
+    _dedo.dispose();
+    super.dispose();
+  }
 
   Reproductor get r => widget.reproductor;
 
-  void abrirMenu() => PantallaInicio.ir(paginaMenu);
+  // Hacia la izquierda: siguiente. Hacia la derecha: la anterior
+  Future<void> _soltar(DragEndDetails d) async {
+    if (_cambiando) return;
+    final velocidad = d.primaryVelocity ?? 0;
+    var sentido = 0;
+    if (_dedo.value < -80 || velocidad < -400) sentido = 1;
+    if (_dedo.value > 80 || velocidad > 400) sentido = -1;
+    if (r.biblioteca.isEmpty || (sentido == -1 && r.actual == null)) {
+      sentido = 0;
+    }
+    _cambiando = true;
+    await _dedo.animateTo(-sentido * _paso,
+        duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+    if (!mounted) return;
+    // El cambio y la vuelta al centro caen en el mismo cuadro: no salta
+    if (sentido == 1) r.siguiente();
+    if (sentido == -1) r.cancionAnterior();
+    _dedo.value = 0;
+    _cambiando = false;
+  }
 
   void abrirOpciones() {
     showModalBottomSheet(
@@ -52,10 +82,21 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
         autofocus: true,
         child: Scaffold(
           body: SafeArea(
-            // Se redibuja cada vez que el reproductor avisa un cambio
-            child: ListenableBuilder(
-              listenable: r,
-              builder: (context, _) => contenido(),
+            // Las barras de progreso y volumen se quedan con su propio gesto
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragUpdate: (d) {
+                if (!_cambiando) _dedo.value += d.delta.dx;
+              },
+              onHorizontalDragEnd: _soltar,
+              onHorizontalDragCancel: () {
+                if (!_cambiando) _dedo.value = 0;
+              },
+              // Se redibuja cada vez que el reproductor avisa un cambio
+              child: ListenableBuilder(
+                listenable: r,
+                builder: (context, _) => contenido(),
+              ),
             ),
           ),
         ),
@@ -74,7 +115,16 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
             children: [
               barraSuperior(),
               const SizedBox(height: 16),
-              Expanded(child: Center(child: portadaGrande(cancion))),
+              Expanded(
+                child: Center(
+                  child: Carrusel(
+                    reproductor: r,
+                    desplazamiento: _dedo,
+                    alMedir: (paso) => _paso = paso,
+                    alDobleToque: () => abrirListaActual(context, r),
+                  ),
+                ),
+              ),
               const SizedBox(height: 20),
               Text(
                 cancion?.titulo ?? 'Nada sonando',
@@ -86,7 +136,9 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
               const SizedBox(height: 4),
               Text(
                 cancion?.artista ??
-                    (r.biblioteca.isEmpty
+                    (r.leyendoArchivos && r.biblioteca.isEmpty
+                        ? 'Cargando tu música...'
+                        : r.biblioteca.isEmpty
                         ? 'Agrega canciones desde ☰'
                         : 'Elige una canción con ☰'),
                 textAlign: TextAlign.center,
@@ -116,12 +168,26 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
         IconButton(
           tooltip: 'Menú',
           icon: Icon(Icons.menu, color: colorTexto, size: 28),
-          onPressed: abrirMenu,
+          onPressed: () => abrirMenu(context, r),
         ),
-        IconButton(
-          tooltip: 'Opciones',
-          icon: Icon(Icons.settings, color: colorTextoSuave, size: 28),
-          onPressed: abrirOpciones,
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: 'A continuación',
+              icon:
+                  Icon(Icons.queue_music, color: colorTextoSuave, size: 28),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                    builder: (_) => PantallaCola(reproductor: r)),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Opciones',
+              icon: Icon(Icons.settings, color: colorTextoSuave, size: 28),
+              onPressed: abrirOpciones,
+            ),
+          ],
         ),
       ],
     );
@@ -184,42 +250,6 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
           ),
         ],
       ),
-    );
-  }
-
-  // Franja de color con la portada cuadrada en el centro
-  Widget portadaGrande(Cancion? cancion) {
-    return LayoutBuilder(
-      builder: (context, limites) {
-        final lado = min(limites.maxHeight, 260.0);
-        return Container(
-          width: double.infinity,
-          height: lado,
-          color: colorMarco,
-          alignment: Alignment.center,
-          child: SizedBox.square(
-            dimension: lado,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: cancion?.portada != null
-                  ? Image.memory(
-                      cancion!.portada!,
-                      fit: BoxFit.cover,
-                      cacheWidth: 600, // la reduce para no gastar memoria
-                      gaplessPlayback: true, // sin parpadeo al cambiar
-                    )
-                  : Container(
-                      color: colorBoton,
-                      child: Icon(
-                        Icons.music_note,
-                        size: lado * 0.4,
-                        color: colorTextoSuave,
-                      ),
-                    ),
-            ),
-          ),
-        );
-      },
     );
   }
 

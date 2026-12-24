@@ -246,7 +246,7 @@ class _BuscadorState extends State<Buscador> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               fila(
-                '!Malcolm Todd',
+                '!artista',
                 'Quita ese artista. También sirve con álbum, canción o playlist',
               ),
               fila(

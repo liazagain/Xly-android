@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'busqueda.dart';
+import 'letras.dart';
 import 'lrc.dart';
 import 'main.dart';
 
@@ -69,6 +71,35 @@ class _PantallaLetraState extends State<PantallaLetra> {
     }
   }
 
+  bool _buscando = false;
+
+  Future<void> _buscarEnInternet(Cancion c) async {
+    if (_lineasDe(c).isNotEmpty &&
+        !await preguntar(context,
+            titulo: '¿Reemplazar la letra?',
+            texto: 'Se cambia la letra de "${c.titulo}".',
+            si: 'Buscar')) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _buscando = true);
+    String? lrc;
+    try {
+      lrc = await buscarLetraSincronizada(
+        titulos: [c.titulo, tituloBase(c.titulo)],
+        artistas: [artistaPrincipal(c.artista), c.artista],
+        album: c.album,
+        duracion: c.duracion,
+      );
+    } catch (_) {} // sin conexión: se avisa abajo
+    final guardada = lrc != null && await r.guardarLetra(c.ruta, lrc);
+    if (!mounted) return;
+    setState(() => _buscando = false);
+    _avisar(guardada
+        ? 'Letra encontrada: ${c.titulo}'
+        : 'No encontré letra sincronizada. Revisa tu conexión');
+  }
+
   Future<void> _cargarArchivo(Cancion cancion) async {
     if (_lineasDe(cancion).isNotEmpty &&
         !await preguntar(context,
@@ -119,7 +150,7 @@ class _PantallaLetraState extends State<PantallaLetra> {
                 lineas.isNotEmpty && lineas.first.tiempo != null;
             // La última línea cuyo tiempo ya pasó
             final ahora = sincronizada
-                ? lineas.lastIndexWhere((l) => l.tiempo! <= r.posicion)
+                ? lineas.lastIndexWhere((l) => l.tiempo! <= r.posicionOida)
                 : -1;
             _seguir(ahora);
 
@@ -162,6 +193,13 @@ class _PantallaLetraState extends State<PantallaLetra> {
                   const SizedBox(height: 8),
                   Row(children: [
                     BotonLetra(
+                      _buscando ? 'Buscando...' : 'Buscar letra',
+                      cancion == null || _buscando
+                          ? null
+                          : () => _buscarEnInternet(cancion),
+                    ),
+                    const SizedBox(width: 8),
+                    BotonLetra(
                       'Re-sincronizar',
                       lineas.isEmpty
                           ? null
@@ -194,7 +232,7 @@ class _PantallaLetraState extends State<PantallaLetra> {
                   ]),
                   const SizedBox(height: 8),
                   _controles(),
-                  const SizedBox(height: 8),
+                  _retraso(),
                 ],
               ),
             );
@@ -233,6 +271,25 @@ class _PantallaLetraState extends State<PantallaLetra> {
             ),
         ],
       ),
+    );
+  }
+
+  // Audífonos lentos:  Retraso  −  200 ms  +
+  Widget _retraso() {
+    final estilo = TextStyle(color: colorTextoSuave, fontSize: 13);
+    Widget boton(IconData icono, String ayuda, int paso) => IconButton(
+          icon: Icon(icono, color: colorTextoSuave),
+          tooltip: ayuda,
+          onPressed: () => r.cambiarRetrasoAudio(r.retrasoAudio + paso),
+        );
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text('Retraso de audífonos', style: estilo),
+        boton(Icons.remove, 'La letra va atrasada', -50),
+        Text('${r.retrasoAudio} ms', style: estilo),
+        boton(Icons.add, 'La letra va adelantada', 50),
+      ],
     );
   }
 
@@ -318,7 +375,8 @@ class _PantallaSincronizarState extends State<PantallaSincronizar> {
   }
 
   void _marcar() {
-    setState(() => _sync.marcar(r.posicion));
+    // Sonando, se marca lo que se oye; en pausa, la posición tal cual
+    setState(() => _sync.marcar(r.sonando ? r.posicionOida : r.posicion));
     mostrarEnPantalla(_claveElegida);
   }
 
