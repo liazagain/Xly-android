@@ -1,4 +1,10 @@
+import 'dart:convert';
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'busqueda.dart';
 
 import 'consulta.dart';
 import 'main.dart';
@@ -8,6 +14,48 @@ import 'main.dart';
 //  Lo usan todas las pantallas que buscan canciones.
 // =============================================================
 
+// Lo que se eligió antes con cada búsqueda (se guarda en el teléfono)
+class Aprendido {
+  static const _clave = 'busquedas_aprendidas';
+  static const _maximo = 200;
+  static final Map<String, String> _elegidas = {}; // búsqueda -> ruta
+
+  static Future<void> cargar() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final texto = prefs.getString(_clave);
+      if (texto == null) return;
+      (jsonDecode(texto) as Map).forEach(
+        (k, v) => _elegidas.putIfAbsent(k as String, () => v as String),
+      );
+    } catch (_) {}
+  }
+
+  static Future<void> anotar(String busqueda, String ruta) async {
+    final b = normalizar(busqueda);
+    if (b.length < 2) return;
+    _elegidas.remove(b); // la más reciente va al final
+    _elegidas[b] = ruta;
+    while (_elegidas.length > _maximo) {
+      _elegidas.remove(_elegidas.keys.first);
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_clave, jsonEncode(_elegidas));
+    } catch (_) {}
+  }
+
+  // Puntos extra: la misma búsqueda pesa más que una a medio escribir
+  static double puntos(String busqueda, String ruta) {
+    final b = normalizar(busqueda);
+    if (b.length < 2) return 0;
+    if (_elegidas[b] == ruta) return 0.35;
+    return _elegidas.entries.any((e) => e.value == ruta && e.key.startsWith(b))
+        ? 0.12
+        : 0;
+  }
+}
+
 // Lo escrito y las fichas puestas. Cada pantalla tiene el suyo
 class ControladorBusqueda extends ChangeNotifier {
   final texto = TextEditingController();
@@ -15,6 +63,33 @@ class ControladorBusqueda extends ChangeNotifier {
   final Map<String, String> _letras = {}; // para no releer los archivos
   // Para no volver a preparar cada canción en cada letra que se escribe
   final Map<String, (String, Buscable)> _hechas = {};
+
+  // De la última búsqueda: las que solo se parecen y los trozos de letra
+  final Set<String> dudosas = {};
+  final Map<String, String> fragmentos = {};
+
+  ControladorBusqueda() {
+    Aprendido.cargar();
+  }
+
+  // Hay texto o "$": los resultados van ordenados por parecido
+  bool get porParecido {
+    final leido = leerConsulta(texto.text, const {});
+    return leido.libre.isNotEmpty ||
+        [...fichas, ...leido.fichas].any((f) => f.tipo == TipoFicha.letra);
+  }
+
+  void anotarEleccion(Cancion c) =>
+      Aprendido.anotar(leerConsulta(texto.text, const {}).libre, c.ruta);
+
+  // Para "Todas": las que coinciden de verdad (o todas si no hay ninguna)
+  List<Cancion> seguras(List<Cancion> visibles) {
+    final buenas = [
+      for (final c in visibles)
+        if (!dudosas.contains(c.ruta)) c,
+    ];
+    return buenas.isEmpty ? visibles : buenas;
+  }
 
   bool get vacia => fichas.isEmpty && texto.text.trim().isEmpty;
 
@@ -59,10 +134,12 @@ class ControladorBusqueda extends ChangeNotifier {
     final favorita = r.esFavorita(c);
     final escuchada = (r.reproducciones[c.ruta] ?? 0) > 0;
     final enListas = listas[c.ruta] ?? const <String>[];
+    final veces = r.reproducciones[c.ruta] ?? 0;
+    final gusto = (favorita ? 0.5 : 0.0) + min(veces, 20) / 40;
     // Si nada de esto cambió, sirve la de antes
     final firma =
         '${c.titulo}\n${c.artista}\n${c.album}\n${c.letra.length}\n'
-        '${c.portada != null}\n$favorita\n$escuchada\n${enListas.join('\n')}';
+        '${c.portada != null}\n$favorita\n$escuchada\n$gusto\n${enListas.join('\n')}';
     final hecha = _hechas[c.ruta];
     if (hecha != null && hecha.$1 == firma) return hecha.$2;
     final nueva = Buscable(
@@ -75,10 +152,11 @@ class ControladorBusqueda extends ChangeNotifier {
       conPortada: c.portada != null,
       nueva: r.fechaDe(c) >= semana,
       escuchada: escuchada,
+      gusto: gusto,
       letra: () => _letras.putIfAbsent(
         c.ruta,
         () => c.letra.isNotEmpty
-            ? c.letra.map((l) => l.texto).join(' ')
+            ? c.letra.map((l) => l.texto).join('\n')
             : r.textoLetra(c.ruta),
       ),
     );
@@ -86,19 +164,28 @@ class ControladorBusqueda extends ChangeNotifier {
     return nueva;
   }
 
-  // Las canciones de [lista] que pasan la búsqueda
+  // Las canciones de [lista] que pasan la búsqueda, las mejores primero
   List<Cancion> filtrarCanciones(Reproductor r, List<Cancion> lista) {
+    dudosas.clear();
+    fragmentos.clear();
     if (vacia) return lista;
     final universo = universoDe(r);
     final conocidos = nombresConocidos(universo.values);
     final listas = r.listasPorRuta();
-    return filtrar<Cancion>(
+    final libre = leerConsulta(texto.text, conocidos).libre;
+    final hallazgos = buscar<Cancion>(
       lista,
       (c) => universo[c.ruta] ?? de(r, c, listas),
       texto.text,
       fichas,
       conocidos,
+      extra: (c) => Aprendido.puntos(libre, c.ruta),
     );
+    for (final h in hallazgos) {
+      if (!h.seguro) dudosas.add(h.item.ruta);
+      if (h.fragmento.isNotEmpty) fragmentos[h.item.ruta] = h.fragmento;
+    }
+    return [for (final h in hallazgos) h.item];
   }
 
   // Toda la biblioteca, lista para buscar y sugerir
@@ -260,7 +347,7 @@ class _BuscadorState extends State<Buscador> {
               ),
               fila(
                 r'$frase de la letra',
-                'Canciones cuya letra la tenga, aunque siga en otra línea',
+                'Canciones con esa frase o una parecida en la letra',
               ),
               fila(
                 'Combinar',

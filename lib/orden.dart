@@ -149,5 +149,5 @@ String fechaCorta(int milisegundos) {
   if (milisegundos <= 0) return '';
   final d = DateTime.fromMillisecondsSinceEpoch(milisegundos);
   String dos(int n) => n.toString().padLeft(2, '0');
-  return '${dos(d.day)}/${dos(d.month)}/${d.year}';
+  return '${dos(d.day)}/${dos(d.month)}/${dos(d.year % 100)}';
 }

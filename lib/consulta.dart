@@ -7,6 +7,8 @@
 //  como "ficha"; lo que se está escribiendo es la ficha "pendiente".
 // =============================================================
 
+import 'dart:math';
+
 import 'busqueda.dart';
 import 'tolerante.dart';
 
@@ -40,6 +42,8 @@ const filtrosDisponibles = <String, String>{
   'sinescuchar': 'Las que nunca has reproducido',
 };
 
+final _marcasLrc = RegExp(r'\[[^\]\n]*\]|<[^>\n]*>');
+
 // Lo que la búsqueda necesita saber de una canción
 class Buscable {
   Buscable({
@@ -53,6 +57,7 @@ class Buscable {
     this.conPortada = false,
     this.nueva = false,
     this.escuchada = false,
+    this.gusto = 0,
     String Function()? letra,
   }) : _leerLetra = letra;
 
@@ -66,6 +71,7 @@ class Buscable {
   final bool conPortada;
   final bool nueva;
   final bool escuchada;
+  final double gusto; // 0 a 1: favorita y muy escuchada (desempata)
   final String Function()? _leerLetra;
 
   late final String texto = normalizar('$titulo $artista $album $extra');
@@ -81,17 +87,43 @@ class Buscable {
 
   late final List<String> palabras =
       palabrasTolerantes('$titulo $artista $album $extra');
-  late final List<String> palabrasLetra = palabrasTolerantes(
-    (_leerLetra?.call() ?? '').replaceAll(
-      RegExp(r'\[[^\]\n]*\]|<[^>\n]*>'),
-      ' ',
-    ),
-  );
+  late final List<String> palabrasTitulo = palabrasTolerantes(titulo);
 
-  // Frase dentro de la letra: exacta o con errores de escritura
-  bool letraTiene(String frase) =>
-      letra.contains(normalizar(frase)) ||
-      tieneFrase(palabrasLetra, palabrasTolerantes(frase));
+  late final List<String> lineasLetra = [
+    for (final l in (_leerLetra?.call() ?? '').split('\n'))
+      if (l.replaceAll(_marcasLrc, ' ').trim().isNotEmpty)
+        l.replaceAll(_marcasLrc, ' ').trim(),
+  ];
+
+  // Todas las palabras de la letra y en qué línea está cada una
+  late final ({List<String> palabras, List<int> lineas}) letraPartida = () {
+    final palabras = <String>[];
+    final lineas = <int>[];
+    for (var i = 0; i < lineasLetra.length; i++) {
+      for (final p in palabrasTolerantes(lineasLetra[i])) {
+        palabras.add(p);
+        lineas.add(i);
+      }
+    }
+    return (palabras: palabras, lineas: lineas);
+  }();
+
+  // Qué tanto está la frase en la letra, y el trozo donde está
+  ({double nota, String fragmento}) enLetra(Consulta q) {
+    final r = q.enLetra(letraPartida.palabras);
+    if (r.nota < notaParecida) return (nota: r.nota, fragmento: '');
+    final desde = letraPartida.lineas[r.desde];
+    var hasta = desde;
+    for (var i = r.desde; i <= r.hasta; i++) {
+      if (q.palabras.any((p) => q.parecido(p, letraPartida.palabras[i]) > 0)) {
+        hasta = letraPartida.lineas[i];
+      }
+    }
+    return (
+      nota: r.nota,
+      fragmento: lineasLetra.sublist(desde, hasta + 1).join(' / '),
+    );
+  }
 
   // Nombres con los que se puede excluir, por tipo
   late final Map<String, List<String>> nombres = {
@@ -197,8 +229,9 @@ bool cumpleFicha(Buscable b, Ficha f, Set<String> conocidos) {
         _ => true,
       };
     case TipoFicha.letra:
-      final frase = normalizar(f.valor);
-      return frase.isEmpty || b.letraTiene(f.valor);
+      return normalizar(f.valor).isEmpty ||
+          b.letra.contains(normalizar(f.valor)) ||
+          b.enLetra(Consulta.de(f.valor)).nota >= notaSegura;
   }
 }
 
@@ -207,24 +240,107 @@ Set<String> nombresConocidos(Iterable<Buscable> universo) => {
   for (final b in universo) ...b.claves,
 };
 
+// Un resultado con su nota. [seguro] = coincide de verdad
+class Hallazgo<T> {
+  const Hallazgo(this.item, this.nota, {this.seguro = true, this.fragmento = ''});
+
+  final T item;
+  final double nota;
+  final bool seguro;
+  final String fragmento; // el trozo de la letra que coincidió
+}
+
+// "!" y "#" quitan de verdad. El texto y "$" puntúan y ordenan.
+// [extra] suma puntos a lo que ya se eligió antes con esa búsqueda
+List<Hallazgo<T>> buscar<T>(
+  List<T> items,
+  Buscable Function(T) datos,
+  String texto,
+  List<Ficha> fichas,
+  Set<String> conocidos, {
+  double Function(T)? extra,
+}) {
+  final leido = leerConsulta(texto, conocidos);
+  final libre = normalizar(leido.libre);
+  final todas = [...fichas, ...leido.fichas];
+  final estrictas = todas.where((f) => f.tipo != TipoFicha.letra).toList();
+  final frases = [
+    for (final f in todas)
+      if (f.tipo == TipoFicha.letra && normalizar(f.valor).isNotEmpty)
+        (texto: normalizar(f.valor), consulta: Consulta.de(f.valor)),
+  ];
+  final consulta = Consulta(leido.libre);
+
+  final candidatos = [
+    for (final item in items)
+      if (estrictas.every((f) => cumpleFicha(datos(item), f, conocidos))) item,
+  ];
+  if (libre.isEmpty && frases.isEmpty) {
+    return [for (final item in candidatos) Hallazgo(item, 1)];
+  }
+
+  final puntuados = <({Hallazgo<T> h, double orden, int i})>[];
+  for (var i = 0; i < candidatos.length; i++) {
+    final item = candidatos[i];
+    final b = datos(item);
+    final aprendido = extra?.call(item) ?? 0;
+    var nota = 1.0;
+    var orden = b.gusto * 0.03 + aprendido;
+    var fragmento = '';
+    if (libre.isNotEmpty) {
+      final enTitulo = max(
+        consulta.nota(b.palabrasTitulo),
+        consulta.iniciales(b.palabrasTitulo),
+      );
+      nota = max(consulta.nota(b.palabras), enTitulo);
+      if (b.texto.contains(libre)) nota = 1;
+      orden += enTitulo * 0.08;
+      if (normalizar(b.titulo).startsWith(libre)) orden += 0.05;
+      if (aprendido > 0) nota = max(nota, notaSegura);
+    }
+    for (final f in frases) {
+      final r = b.enLetra(f.consulta);
+      final exacta = b.letra.contains(f.texto);
+      nota = min(nota, exacta ? 1 : r.nota * 0.99);
+      if (fragmento.isEmpty) fragmento = r.fragmento;
+    }
+    puntuados.add((
+      h: Hallazgo(
+        item,
+        nota,
+        seguro: nota >= notaSegura,
+        fragmento: fragmento,
+      ),
+      orden: nota + orden,
+      i: i,
+    ));
+  }
+  puntuados.sort((a, b) {
+    // Primero lo seguro; dentro de cada grupo, lo más parecido
+    if (a.h.seguro != b.h.seguro) return a.h.seguro ? -1 : 1;
+    final c = b.orden.compareTo(a.orden);
+    return c != 0 ? c : a.i.compareTo(b.i);
+  });
+  final buenos = [
+    for (final p in puntuados)
+      if (p.h.nota >= notaParecida) p.h,
+  ];
+  if (buenos.isNotEmpty) return buenos;
+  // Nada se parece bastante: no se vacía, se muestra lo más cercano
+  return [
+    for (final p in puntuados.where((p) => p.h.nota > 0.15).take(5)) p.h,
+  ];
+}
+
 List<T> filtrar<T>(
   List<T> items,
   Buscable Function(T) datos,
   String texto,
   List<Ficha> fichas,
   Set<String> conocidos,
-) {
-  final leido = leerConsulta(texto, conocidos);
-  final libre = normalizar(leido.libre);
-  final todas = [...fichas, ...leido.fichas];
-  if (libre.isEmpty && todas.isEmpty) return items;
-  return items.where((item) {
-    final b = datos(item);
-    return (b.texto.contains(libre) ||
-            tienePalabras(b.palabras, palabrasTolerantes(leido.libre))) &&
-        todas.every((f) => cumpleFicha(b, f, conocidos));
-  }).toList();
-}
+) => [
+  for (final h in buscar(items, datos, texto, fichas, conocidos)) h.item,
+];
 
 // ---------- autocompletado ----------
 
@@ -260,7 +376,8 @@ List<Sugerencia> sugerir(
       if (v.length < 2) {
         return const [];
       }
-      final n = universo.where((b) => b.letraTiene(pendiente.valor)).length;
+      final frase = Ficha(TipoFicha.letra, pendiente.valor);
+      final n = universo.where((b) => cumpleFicha(b, frase, conocidos)).length;
       return [
         Sugerencia(
           Ficha(TipoFicha.letra, pendiente.valor),

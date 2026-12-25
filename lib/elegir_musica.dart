@@ -380,13 +380,18 @@ class _PantallaElegirMusicaState extends State<PantallaElegirMusica> {
       for (final a in _todas ?? const <AudioTelefono>[])
         a.id: _buscable(a, listas),
     };
-    final visibles = filtrar<AudioTelefono>(
+    final hallazgos = buscar<AudioTelefono>(
       _todas ?? const [],
       (a) => universo[a.id]!,
       _busqueda.texto.text,
       _busqueda.fichas,
       nombresConocidos(universo.values),
     );
+    final visibles = [for (final h in hallazgos) h.item];
+    final seguras = [
+      for (final h in hallazgos)
+        if (h.seguro) h.item,
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -410,7 +415,8 @@ class _PantallaElegirMusicaState extends State<PantallaElegirMusica> {
                 BotonPildora(
                   texto: 'Todas',
                   compacto: true,
-                  onTap: () => _marcarTodas(visibles),
+                  onTap: () =>
+                      _marcarTodas(seguras.isEmpty ? visibles : seguras),
                 ),
                 BotonPildora(
                   texto: 'Ninguna',

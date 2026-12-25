@@ -121,6 +121,8 @@ class _PantallaListaState extends State<PantallaLista> {
 
   List<Cancion> _visibles() {
     final lista = _busqueda.filtrarCanciones(r, _todas());
+    // Al buscar manda el parecido; al borrar vuelve tu orden
+    if (_busqueda.porParecido && !_editando) return lista;
     return r.ordenarCanciones(lista, _ordenActivo);
   }
 
@@ -136,6 +138,7 @@ class _PantallaListaState extends State<PantallaLista> {
 
   void _reproducir(List<Cancion> lista, int indice) {
     if (lista.isEmpty) return;
+    _busqueda.anotarEleccion(lista[indice]);
     // Esta lista (en el orden que se ve) pasa a ser la cola
     r.reproducirLista(widget.id, lista, indice);
     _irAlReproductor();
@@ -144,7 +147,8 @@ class _PantallaListaState extends State<PantallaLista> {
   void _aleatorio(List<Cancion> lista) {
     if (lista.isEmpty) return;
     if (!r.aleatorio) r.cambiarAleatorio();
-    _reproducir(lista, Random().nextInt(lista.length));
+    r.reproducirLista(widget.id, lista, Random().nextInt(lista.length));
+    _irAlReproductor();
   }
 
   void _alternarMarca(Cancion c) {
@@ -383,9 +387,13 @@ class _PantallaListaState extends State<PantallaLista> {
         if (widget.permiteOrden) ...[
           const SizedBox(width: 8),
           BotonPildora(
-            texto: _ordenActivo.etiqueta,
-            color: _editando ? colorTextoSuave : colorTexto,
-            onTap: _editando ? () {} : _siguienteOrden,
+            texto: _busqueda.porParecido && !_editando
+                ? 'Parecido'
+                : _ordenActivo.etiqueta,
+            color: _editando || _busqueda.porParecido
+                ? colorTextoSuave
+                : colorTexto,
+            onTap: _editando || _busqueda.porParecido ? () {} : _siguienteOrden,
           ),
         ],
       ],
@@ -397,7 +405,8 @@ class _PantallaListaState extends State<PantallaLista> {
       children: [
         BotonPildora(
           texto: 'Todas',
-          onTap: () => setState(() => _marcadas.addAll(visibles.map((c) => c.ruta))),
+          onTap: () => setState(() => _marcadas.addAll(
+              _busqueda.seguras(visibles).map((c) => c.ruta))),
         ),
         const SizedBox(width: 8),
         BotonPildora(
@@ -418,7 +427,7 @@ class _PantallaListaState extends State<PantallaLista> {
     final sonando = c.ruta == r.cancionActual?.ruta;
     final marcada = _marcadas.contains(c.ruta);
     final fecha = fechaCorta(r.fechaDe(c));
-    final detalle = [c.artista, if (fecha.isNotEmpty) 'Añadida el $fecha'].join(' · ');
+    final fragmento = _busqueda.fragmentos[c.ruta];
 
     final Widget? derecha;
     if (_editando && playlist != null) {
@@ -488,8 +497,19 @@ class _PantallaListaState extends State<PantallaLista> {
                     _eligiendo = true;
                     _marcadas.add(c.ruta);
                   }),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 8, 6, 8),
+          child: Stack(
+            children: [
+              if (fecha.isNotEmpty)
+                Positioned(
+                  right: 10,
+                  bottom: 3,
+                  child: Text(
+                    fecha,
+                    style: TextStyle(fontSize: 11, color: colorTextoSuave),
+                  ),
+                ),
+              Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 6, 16),
             child: Row(
               children: [
                 if (_eligiendo)
@@ -515,9 +535,16 @@ class _PantallaListaState extends State<PantallaLista> {
                         ),
                       ),
                       AutoTexto(
-                        detalle,
+                        c.artista,
                         style: TextStyle(fontSize: 13, color: colorTextoSuave),
                       ),
+                      if (fragmento != null)
+                        Text(
+                          '♪ $fragmento',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: colorDurazno),
+                        ),
                       if (c.album.isNotEmpty)
                         Text(
                           c.album,
@@ -531,6 +558,8 @@ class _PantallaListaState extends State<PantallaLista> {
                 ?derecha,
               ],
             ),
+          ),
+            ],
           ),
         ),
       ),
@@ -715,7 +744,25 @@ class _PantallaListaState extends State<PantallaLista> {
               Cancion(ruta: '', titulo: 'T', artista: 'A', album: 'B'),
             ], 0, playlist),
             itemCount: visibles.length,
-            itemBuilder: (context, i) => _filaCancion(visibles, i, playlist),
+            itemBuilder: (context, i) {
+              final fila = _filaCancion(visibles, i, playlist);
+              bool dudosa(int n) =>
+                  _busqueda.dudosas.contains(visibles[n].ruta);
+              if (!dudosa(i) || (i > 0 && dudosa(i - 1))) return fila;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+                    child: Text(
+                      i == 0 ? 'Quizás buscabas' : 'Parecidas',
+                      style: TextStyle(color: colorDurazno, fontSize: 13),
+                    ),
+                  ),
+                  fila,
+                ],
+              );
+            },
           );
         }
 

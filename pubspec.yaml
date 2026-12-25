@@ -2,7 +2,7 @@ name: mi_reproductor_android
 description: "Xly, reproductor de música para Android."
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 
-version: 2.0.1+22
+version: 2.0.2+23
 
 environment:
   sdk: ^3.14.3

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import 'busqueda.dart';
+import 'tolerante.dart';
 
 // =============================================================
 //  CATÁLOGO DE MÚSICA: nombre, artista, álbum y portada exactos
@@ -165,7 +166,12 @@ List<PistaCatalogo> mejoresPistas(
     final p = pistas[i];
     if (p.titulo.isEmpty || p.portadaUrl == null) continue;
     // Fuera lo que no comparte casi ninguna palabra con lo escrito
-    if (parecido(nConsulta, '${p.titulo} ${p.artistasJuntos}') < 0.5) continue;
+    // (perdonando errores de escritura: esto solo arma las opciones a elegir)
+    final todo = '${p.titulo} ${p.artistasJuntos}';
+    if (parecido(nConsulta, todo) < 0.5 &&
+        Consulta(consulta).nota(palabrasTolerantes(todo)) < 0.6) {
+      continue;
+    }
     // Si escribiste el nombre de la canción, el título tiene que parecerse
     if (nCancion.isNotEmpty && parecido(nCancion, tituloBase(p.titulo)) < 0.5) continue;
     puntuadas.add((

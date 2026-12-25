@@ -159,7 +159,8 @@ class _PantallaEditarPlaylistState extends State<PantallaEditarPlaylist> {
                       BotonPildora(
                         texto: 'Todas',
                         onTap: () => setState(
-                            () => seleccion.addAll(visibles.map((c) => c.ruta))),
+                            () => seleccion.addAll(
+                                busqueda.seguras(visibles).map((c) => c.ruta))),
                       ),
                       const SizedBox(width: 8),
                       BotonPildora(

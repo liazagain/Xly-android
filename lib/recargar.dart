@@ -106,7 +106,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
       _seleccion
         ..clear()
         ..addAll(_busqueda
-            .filtrarCanciones(_r, _r.biblioteca)
+            .seguras(_busqueda.filtrarCanciones(_r, _r.biblioteca))
             .where(regla)
             .map((c) => c.ruta));
     });

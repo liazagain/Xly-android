@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'busqueda.dart';
+import 'tolerante.dart';
 import 'coincidencia.dart';
 import 'catalogo.dart';
 import 'etiquetas.dart';
@@ -784,11 +785,16 @@ class GestorDescargas extends ChangeNotifier {
   // si no alcanzan, se completa con videos de YouTube
   Future<List<OpcionDescarga>> _buscarOpciones(String texto) async {
     final partes = separarArtistaCancion(texto);
-    final pistas = await Catalogo.instancia.buscarOpciones(
+    var pistas = await Catalogo.instancia.buscarOpciones(
       artista: partes?.artista,
       cancion: partes?.cancion,
       texto: texto,
     );
+    // Sin nada: se prueba con las abreviaturas escritas completas
+    final corregido = textoCorregido(texto);
+    if (pistas.isEmpty && corregido != null) {
+      pistas = await Catalogo.instancia.buscarOpciones(texto: corregido);
+    }
     final opciones = [for (final p in pistas) OpcionDescarga.catalogo(p)];
     if (opciones.length >= 3) return opciones;
 
@@ -895,6 +901,10 @@ class GestorDescargas extends ChangeNotifier {
               cancion: partes?.cancion,
               texto: t.texto,
             );
+        final corregido = textoCorregido(t.texto);
+        if (pista == null && partes == null && corregido != null) {
+          pista = await catalogo.buscarPista(texto: corregido);
+        }
         _revisarCancelacion(t);
         // 2) Con eso se busca en YouTube y se elige la versión oficial
         final artistasRef = pista?.artistas ?? [if (partes != null) partes.artista];
