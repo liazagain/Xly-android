@@ -107,6 +107,7 @@ class Reproductor extends ChangeNotifier {
   bool coloresDePortada = true;
   // Lo que tardan en sonar los audífonos (milisegundos), para la letra
   int retrasoAudio = 0;
+  bool animarLetras = true;
 
   // Por dónde va lo que se está OYENDO (con audífonos lentos, va atrás)
   Duration get posicionOida {
@@ -188,6 +189,7 @@ class Reproductor extends ChangeNotifier {
     cambiarTono = prefs.getBool('cambiarTono') ?? false;
     coloresDePortada = prefs.getBool('coloresDePortada') ?? true;
     retrasoAudio = prefs.getInt('retrasoAudio') ?? 0;
+    animarLetras = prefs.getBool('animarLetras') ?? true;
     _distintas.addAll(prefs.getStringList('distintas') ?? []);
     favoritas.addAll(prefs.getStringList('favoritas') ?? []);
 
@@ -1254,6 +1256,12 @@ class Reproductor extends ChangeNotifier {
     }
   }
 
+  void cambiarAnimarLetras(bool valor) {
+    animarLetras = valor;
+    _prefs?.setBool('animarLetras', valor);
+    notifyListeners();
+  }
+
   void cambiarMostrarLetras(bool valor) {
     mostrarLetras = valor;
     _prefs?.setBool('mostrarLetras', valor);
@@ -1267,7 +1275,7 @@ class Reproductor extends ChangeNotifier {
   }
 
   void cambiarRetrasoAudio(int ms) {
-    retrasoAudio = ms.clamp(-500, 1000);
+    retrasoAudio = ms.clamp(0, 1000);
     _prefs?.setInt('retrasoAudio', retrasoAudio);
     notifyListeners();
   }

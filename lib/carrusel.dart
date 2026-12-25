@@ -3,17 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import 'main.dart';
 
 // =============================================================
-//  CARRUSEL DE PORTADAS: la anterior y la siguiente se asoman a
-//  los lados y siguen al dedo junto con la actual
+//  CARRUSEL DE PORTADAS: la anterior y la siguiente están fuera
+//  de la vista y solo entran al deslizar
 // =============================================================
-const _separacion = 12.0;
-
-// Lo que hay que mover el dedo para pasar de una portada a otra
-double pasoCarrusel(double ancho, double alto) =>
-    _lado(ancho, alto) + _separacion;
-
 double _lado(double ancho, double alto) =>
-    [alto, 260.0, ancho * 0.74].reduce((a, b) => a < b ? a : b);
+    [alto, 260.0, ancho].reduce((a, b) => a < b ? a : b);
 
 class Carrusel extends StatelessWidget {
   const Carrusel({
@@ -36,7 +30,8 @@ class Carrusel extends StatelessWidget {
       builder: (context, limites) {
         final ancho = limites.maxWidth;
         final lado = _lado(ancho, limites.maxHeight);
-        final paso = lado + _separacion;
+        // Un ancho entero: en reposo las vecinas no se ven
+        final paso = ancho;
         alMedir(paso);
         final centro = (ancho - lado) / 2;
         return GestureDetector(

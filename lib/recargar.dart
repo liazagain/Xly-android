@@ -6,6 +6,8 @@ import 'descargas.dart';
 import 'gestor_descargas.dart';
 import 'main.dart';
 import 'motor_descargas.dart';
+import 'invertir.dart';
+import 'auto_texto.dart';
 
 // =============================================================
 //  RECARGAR MÚSICA (experimental)
@@ -40,16 +42,59 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
   bool _datos = true;
   bool _audio = false;
   bool _manuales = false;
+  bool _invertir = false;
+  bool _revisando = false;
   final _busqueda = ControladorBusqueda();
 
   @override
   void initState() {
     super.initState();
     _busqueda.addListener(() => setState(() {}));
+    _gestor.addListener(_alTerminar);
+  }
+
+  // Al terminar la recarga se muestra lo que parece estar al revés
+  void _alTerminar() {
+    if (!mounted || _revisando || _gestor.invertibles.isEmpty) return;
+    if (_gestor.tareas.any((t) => t.recarga != null && t.activa)) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    _revisarOrden();
+  }
+
+  Future<void> _revisarOrden() async {
+    _revisando = true;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => PantallaInvertir(reproductor: _r),
+    ));
+    // Si se cerró sin aplicar, queda el botón para volver
+  }
+
+  void _explicarInvertir() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogo) => AlertDialog(
+        title: const Text('Orden del nombre'),
+        content: const Text(
+          'Algunas canciones vienen como "Canción - Artista" en lugar de '
+          '"Artista - Canción" y así no se encuentran.\n\n'
+          'Con "Invertir orden: sí", Xly le da la vuelta a todas las que '
+          'elijas.\n\n'
+          'Con "no", avisa al terminar cuáles parecen estar al revés, y tú '
+          'marcas cuáles cambiar.\n\nSolo MP3, M4A y FLAC.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogo),
+            child: const Text('Ok'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _gestor.removeListener(_alTerminar);
     _busqueda.dispose();
     super.dispose();
   }
@@ -71,7 +116,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
     final elegidas =
         _r.biblioteca.where((c) => _seleccion.contains(c.ruta)).toList();
     if (elegidas.isEmpty) return;
-    if (!(_letra || _portada || _datos || _audio)) return;
+    if (!(_letra || _portada || _datos || _audio || _invertir)) return;
 
     final seguir = await preguntar(
       context,
@@ -80,7 +125,8 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
           '${_letra ? '\n• La letra' : ''}'
           '${_portada ? '\n• La portada' : ''}'
           '${_datos ? '\n• Nombre, artista y álbum' : ''}'
-          '${_audio ? '\n• El audio, solo si hay una versión segura' : ''}',
+          '${_audio ? '\n• El audio, solo si hay una versión segura' : ''}'
+          '${_invertir ? '\n• El orden: se intercambian nombre y artista' : ''}',
       si: 'Recargar',
     );
     if (!seguir || !mounted) return;
@@ -107,9 +153,14 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
         datos: _datos,
         audio: _audio,
         reemplazarLetrasManuales: _manuales,
+        invertir: _invertir,
       ),
     );
-    setState(_seleccion.clear);
+    _revisando = false;
+    setState(() {
+      _seleccion.clear();
+      _invertir = false; // que no se invierta dos veces sin querer
+    });
   }
 
   Widget _fila(String nombre, bool activa, VoidCallback onTap, {String? nota}) {
@@ -167,7 +218,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                       .toList();
                   final hayTandaActiva = tandas.any((t) => t.activa);
                   final sePuede = _seleccion.isNotEmpty &&
-                      (_letra || _portada || _datos || _audio) &&
+                      (_letra || _portada || _datos || _audio || _invertir) &&
                       !hayTandaActiva;
                   return Column(
                     children: [
@@ -180,7 +231,7 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                             onPressed: () => Navigator.of(context).pop(),
                           ),
                           Expanded(
-                            child: Text('RECARGAR MÚSICA',
+                            child: AutoTexto('RECARGAR MÚSICA',
                                 style: estiloTitulo.copyWith(fontSize: 14)),
                           ),
                         ],
@@ -226,6 +277,32 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                               _manuales,
                               () => setState(() => _manuales = !_manuales),
                             ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _fila(
+                                    'Invertir orden',
+                                    _invertir,
+                                    () => setState(
+                                        () => _invertir = !_invertir),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Qué es esto',
+                                  icon: Icon(Icons.info_outline,
+                                      color: colorTextoSuave),
+                                  onPressed: _explicarInvertir,
+                                ),
+                              ],
+                            ),
+                            if (_gestor.invertibles.isNotEmpty &&
+                                !hayTandaActiva)
+                              TextButton(
+                                onPressed: _revisarOrden,
+                                child: Text(
+                                    'Revisar orden (${_gestor.invertibles.length})'),
+                              ),
                             const SizedBox(height: 12),
                             Text(
                               'Canciones (${_seleccion.length} de ${canciones.length})',
@@ -291,19 +368,15 @@ class _PantallaRecargarState extends State<PantallaRecargar> {
                                     _seleccion.remove(c.ruta);
                                   }
                                 }),
-                                title: Text(
+                                title: AutoTexto(
                                   c.titulo,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                       color: colorTexto, fontSize: 16),
                                 ),
-                                subtitle: Text(
+                                subtitle: AutoTexto(
                                   '${c.artista} · '
                                   '${c.letra.isEmpty ? 'sin letra' : 'con letra'} · '
                                   '${c.portada == null ? 'sin portada' : 'con portada'}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                       color: colorTextoSuave, fontSize: 13),
                                 ),

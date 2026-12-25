@@ -11,6 +11,7 @@ import 'main.dart';
 import 'motor_descargas.dart';
 import 'playlists_externas.dart';
 import 'revisar_dudosas.dart';
+import 'elegir_musica.dart';
 
 // =============================================================
 //  DESCARGAR MÚSICA (pantalla)
@@ -643,6 +644,43 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
         _ => null,
       };
 
+  // Música que ya está en el teléfono
+  List<Widget> _desdeElTelefono() {
+    final r = widget.reproductor;
+    Widget fila(IconData icono, String titulo, String detalle,
+            VoidCallback onTap) =>
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Material(
+            color: colorBoton,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: Icon(icono, color: colorAcento),
+              title: Text(titulo, style: TextStyle(color: colorTexto)),
+              subtitle:
+                  Text(detalle, style: TextStyle(color: colorTextoSuave)),
+              onTap: onTap,
+            ),
+          ),
+        );
+    return [
+      fila(Icons.checklist, 'Música de mi teléfono', 'Elige varias, o todas',
+          () {
+        if (r.leyendoArchivos) return;
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => PantallaElegirMusica(reproductor: r),
+        ));
+      }),
+      fila(Icons.folder_open, 'Buscar archivos', 'También letras .lrc', () {
+        if (!r.leyendoArchivos) r.agregarCanciones();
+      }),
+      const SizedBox(height: 8),
+      Text('DESCARGAR', style: estiloTitulo.copyWith(fontSize: 12)),
+      const SizedBox(height: 8),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final nota = _notaFormato;
@@ -664,7 +702,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                             color: colorTexto),
                         onPressed: () => Navigator.of(context).pop(),
                       ),
-                      Text('DESCARGAR',
+                      Text('AÑADIR',
                           style: estiloTitulo.copyWith(fontSize: 16)),
                     ],
                   ),
@@ -672,6 +710,7 @@ class _PantallaDescargarState extends State<PantallaDescargar> {
                   Expanded(
                     child: ListView(
                       children: [
+                        ..._desdeElTelefono(),
                         Row(
                           children: [
                             Expanded(

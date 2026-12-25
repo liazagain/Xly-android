@@ -9,6 +9,7 @@ import 'consulta.dart';
 import 'main.dart';
 import 'repetidas.dart';
 import 'texto_etiquetas.dart';
+import 'auto_texto.dart';
 
 // =============================================================
 //  AGREGAR VARIAS CANCIONES DEL TELÉFONO
@@ -38,46 +39,6 @@ class AudioTelefono {
 
 // Algo que se parece a una canción del teléfono: otra de Xly o del teléfono
 typedef _Parecida = ({Cancion? enXly, int? audio, int porcentaje});
-
-// Pregunta cómo agregar (el botón + de la biblioteca)
-Future<void> mostrarAgregar(BuildContext context, Reproductor r) async {
-  if (r.leyendoArchivos) return;
-  final opcion = await showModalBottomSheet<String>(
-    context: context,
-    backgroundColor: colorFondo,
-    builder: (hoja) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: Icon(Icons.checklist, color: colorAcento),
-            title: Text('Elegir varias de mi teléfono',
-                style: TextStyle(color: colorTexto)),
-            subtitle: Text('Marca las que quieras, o todas',
-                style: TextStyle(color: colorTextoSuave)),
-            onTap: () => Navigator.pop(hoja, 'telefono'),
-          ),
-          ListTile(
-            leading: Icon(Icons.folder_open, color: colorAcento),
-            title: Text('Buscar archivos',
-                style: TextStyle(color: colorTexto)),
-            subtitle: Text(
-                'También letras .lrc. Mantén pulsado para marcar varios',
-                style: TextStyle(color: colorTextoSuave)),
-            onTap: () => Navigator.pop(hoja, 'archivos'),
-          ),
-        ],
-      ),
-    ),
-  );
-  if (opcion == 'archivos') {
-    await r.agregarCanciones();
-  } else if (opcion == 'telefono' && context.mounted) {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => PantallaElegirMusica(reproductor: r)),
-    );
-  }
-}
 
 class PantallaElegirMusica extends StatefulWidget {
   const PantallaElegirMusica({super.key, required this.reproductor});
@@ -398,9 +359,7 @@ class _PantallaElegirMusicaState extends State<PantallaElegirMusica> {
                     setState(() => _desmarcar(a.id));
                   }
                 },
-          title: Text(a.titulo,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+          title: AutoTexto(a.titulo,
               style: TextStyle(color: colorTexto, fontSize: 16)),
           subtitle: Text(
               ya

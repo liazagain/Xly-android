@@ -32,7 +32,6 @@ class _PantallaInicioState extends State<PantallaInicio> {
   void initState() {
     super.initState();
     _vida = AppLifecycleListener(onInactive: r.guardarSesion);
-    _avisarGestos();
     // Aquí: esta pantalla nunca se destruye
     r.alError = (mensaje) {
       if (!mounted) return;
@@ -44,21 +43,15 @@ class _PantallaInicioState extends State<PantallaInicio> {
     };
     // Al abrir, mira si hay versión nueva (cuando la pantalla ya existe)
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) buscarActualizacion(context);
+      _buscarSiQuiere();
     });
   }
 
-  // Una sola vez: los gestos no se ven, hay que contarlos
-  Future<void> _avisarGestos() async {
+  Future<void> _buscarSiQuiere() async {
     final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool('avisoGestos') == true || !mounted) return;
-    await prefs.setBool('avisoGestos', true);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      duration: Duration(seconds: 8),
-      content: Text('Desliza para cambiar de canción. '
-          'Toca dos veces la portada para ver su lista.'),
-    ));
+    if (prefs.getBool(claveBuscarAlAbrir) ?? true) {
+      if (mounted) await buscarActualizacion(context);
+    }
   }
 
   @override
@@ -151,7 +144,7 @@ void abrirListaActual(BuildContext context, Reproductor r) {
         reproductor: r,
         irALaActual: true,
         id: 'biblioteca',
-        titulo: 'Toda la biblioteca',
+        titulo: 'Biblioteca',
         obtener: () => r.biblioteca,
         agregar: true,
       );

@@ -1,11 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
-import 'actualizador.dart';
 import 'descargas.dart';
 import 'main.dart';
 import 'recargar.dart';
 import 'repetidas.dart';
+import 'calibrar_audio.dart';
+import 'pantalla_actualizar.dart';
 
 // =============================================================
 //  OPCIONES (se abre con el botón ⚙ o desde el menú)
@@ -42,6 +43,26 @@ class PanelOpciones extends StatelessWidget {
                       style: TextStyle(color: colorTexto)),
                   value: r.mostrarLetras,
                   onChanged: r.cambiarMostrarLetras,
+                ),
+                SwitchListTile(
+                  activeThumbColor: colorAcento,
+                  title: Text('Animaciones de letra',
+                      style: TextStyle(color: colorTexto)),
+                  value: r.animarLetras,
+                  onChanged: r.cambiarAnimarLetras,
+                ),
+                ListTile(
+                  leading: Icon(Icons.headphones, color: colorTextoSuave),
+                  title: Text('Retraso de audífonos',
+                      style: TextStyle(color: colorTexto)),
+                  subtitle: Text(
+                      r.retrasoAudio == 0
+                          ? 'Sin ajuste'
+                          : '${r.retrasoAudio} ms',
+                      style: TextStyle(color: colorTextoSuave)),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => PantallaCalibrar(reproductor: r),
+                  )),
                 ),
                 SwitchListTile(
                   activeThumbColor: colorAcento,
@@ -93,10 +114,11 @@ class PanelOpciones extends StatelessWidget {
                 ListTile(
                   leading:
                       Icon(Icons.system_update, color: colorTextoSuave),
-                  title: Text('Buscar actualizaciones',
+                  title: Text('Actualizar',
                       style: TextStyle(color: colorTexto)),
-                  onTap: () =>
-                      buscarActualizacion(context, avisarSiempre: true),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const PantallaActualizar(),
+                  )),
                 ),
                 ListTile(
                   leading: Icon(Icons.description_outlined,

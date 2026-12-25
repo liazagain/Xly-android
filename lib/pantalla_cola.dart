@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'main.dart';
+import 'auto_texto.dart';
 
 // =============================================================
 //  A CONTINUACIÓN: lo que suena y lo que viene después.
@@ -79,10 +80,8 @@ class PantallaCola extends StatelessWidget {
     );
   }
 
-  Widget _linea(String texto, Color color, double tamano) => Text(
+  Widget _linea(String texto, Color color, double tamano) => AutoTexto(
         texto,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
         style: TextStyle(color: color, fontSize: tamano),
       );
 }

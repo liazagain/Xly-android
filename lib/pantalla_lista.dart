@@ -4,9 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'buscador.dart';
 import 'editar_playlist.dart';
-import 'elegir_musica.dart';
 import 'main.dart';
 import 'orden.dart';
+import 'auto_texto.dart';
+import 'descargas.dart';
 
 // =============================================================
 //  LISTA DE CANCIONES (la usan biblioteca, favoritas, playlists...)
@@ -23,7 +24,7 @@ class PantallaLista extends StatefulWidget {
     required this.titulo,
     this.obtener, // las canciones de la lista (no hace falta en playlists)
     this.playlistId, // si es una playlist del usuario
-    this.agregar = false, // muestra el botón + para agregar archivos
+    this.agregar = false, // es la biblioteca: aquí se añade música
     this.permiteOrden = true, // false = el orden es fijo (ej. más escuchadas)
     this.mensajeVacio = 'No hay canciones todavía',
     this.alVolver, // cuando es una de las páginas de inicio
@@ -311,10 +312,8 @@ class _PantallaListaState extends State<PantallaLista> {
                 Icon(icono, size: 20, color: color),
                 const SizedBox(width: 6),
                 Flexible(
-                  child: Text(
+                  child: AutoTexto(
                     texto,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: color,
                       fontSize: 16,
@@ -339,10 +338,8 @@ class _PantallaListaState extends State<PantallaLista> {
           onPressed: widget.alVolver ?? () => Navigator.of(context).pop(),
         ),
         Expanded(
-          child: Text(
+          child: AutoTexto(
             widget.titulo,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: estiloTitulo.copyWith(fontSize: 16),
           ),
         ),
@@ -367,13 +364,7 @@ class _PantallaListaState extends State<PantallaLista> {
                         strokeWidth: 2, color: colorAcento),
                   ),
                 )
-              : BotonRedondo(
-                  icono: Icons.add,
-                  tamano: 36,
-                  color: colorAcento,
-                  tooltip: 'Agregar canciones',
-                  onTap: () => mostrarAgregar(context, r),
-                ),
+              : const SizedBox.shrink(),
         ],
       ],
     );
@@ -515,20 +506,16 @@ class _PantallaListaState extends State<PantallaLista> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      AutoTexto(
                         c.titulo,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.bold,
                           color: sonando ? colorAcento : colorTexto,
                         ),
                       ),
-                      Text(
+                      AutoTexto(
                         detalle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, color: colorTextoSuave),
                       ),
                       if (c.album.isNotEmpty)
@@ -619,9 +606,11 @@ class _PantallaListaState extends State<PantallaLista> {
                   backgroundColor: colorDurazno,
                   foregroundColor: colorFondo,
                 ),
-                onPressed: () => mostrarAgregar(context, r),
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => PantallaDescargar(reproductor: r),
+                )),
                 icon: const Icon(Icons.add),
-                label: const Text('Agregar canciones'),
+                label: const Text('Añadir música'),
               ),
             ],
           ],

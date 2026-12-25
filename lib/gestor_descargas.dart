@@ -50,6 +50,7 @@ class OpcionesRecarga {
     required this.datos,
     required this.audio,
     required this.reemplazarLetrasManuales,
+    this.invertir = false,
   });
 
   final List<Cancion> canciones;
@@ -58,7 +59,17 @@ class OpcionesRecarga {
   final bool datos; // nombre, artista y álbum
   final bool audio; // volver a bajar el audio y reemplazar el archivo
   final bool reemplazarLetrasManuales;
+  final bool invertir; // están como "Canción - Artista": darles la vuelta
 }
+
+// Una canción que parece tener el nombre y el artista al revés
+typedef Invertible = ({
+  String ruta,
+  String tituloAntes,
+  String artistaAntes,
+  String titulo,
+  String artista,
+});
 
 // Una de las opciones que se muestran antes de descargar.
 // Viene del catálogo (pista) o, si ahí no hay, de YouTube (video).
@@ -217,6 +228,39 @@ class GestorDescargas extends ChangeNotifier {
   final List<Importacion> importaciones = [];
   // Canciones dudosas que todavía no se revisaron (de cualquier descarga)
   final List<TareaDescarga> dudosas = [];
+
+  // Canciones que la recarga cree que están al revés
+  final List<Invertible> invertibles = [];
+
+  // Escribe el orden correcto y vuelve a buscar letra y portada
+  Future<void> aplicarInversion(
+      Reproductor r, List<Invertible> elegidas) async {
+    invertibles.clear();
+    notifyListeners();
+    final cambiadas = <String>{};
+    for (final i in elegidas) {
+      if (await escribirEtiquetasAparte(i.ruta,
+          titulo: i.titulo, artista: i.artista)) {
+        await r.recargarArchivo(i.ruta);
+        r.revisarRepetidas(i.ruta);
+        cambiadas.add(i.ruta);
+      }
+    }
+    final canciones =
+        r.biblioteca.where((c) => cambiadas.contains(c.ruta)).toList();
+    if (canciones.isEmpty) return;
+    encolarRecarga(
+      reproductor: r,
+      opciones: OpcionesRecarga(
+        canciones: canciones,
+        letra: true,
+        portada: true,
+        datos: false,
+        audio: false,
+        reemplazarLetrasManuales: false,
+      ),
+    );
+  }
 
   // Cuántas descargas corren a la vez (1 a 5, se elige en la pantalla Descargar)
   int limite = 3;
@@ -1209,6 +1253,7 @@ class GestorDescargas extends ChangeNotifier {
     var letras = 0, portadas = 0, nombres = 0, audios = 0, cambiadas = 0;
     final sinResultado = <String>[];
     final conFallo = <String>[];
+    invertibles.clear();
     try {
       t.titulo = 'Recargando música';
       _estado(t, EstadoDescarga.descargando, 'Preparando...');
@@ -1250,6 +1295,8 @@ class GestorDescargas extends ChangeNotifier {
           if (op.datos) '$nombres con nombre y álbum',
           if (op.audio) '$audios audios',
         ].join(' · '),
+        if (invertibles.isNotEmpty)
+          '${invertibles.length} parecen estar al revés: revísalas en Recargar música',
         if (sinResultado.isNotEmpty)
           '${sinResultado.length} sin cambios (no se encontró coincidencia)',
         if (conFallo.isNotEmpty)
@@ -1288,8 +1335,18 @@ class GestorDescargas extends ChangeNotifier {
   ) async {
     final catalogo = Catalogo.instancia;
     final ruta = c.ruta;
-    final datos = _datosDeCancion(c);
+    var datos = _datosDeCancion(c);
     final duracionArchivo = await duracionAparte(ruta);
+
+    // Interruptor "Invertir orden": se le da la vuelta antes de buscar
+    var invertida = false;
+    // El orden tal como está escrito en el nombre
+    final escrito = separarArtistaCancion(tituloBase(c.titulo)) ?? datos;
+    if (op.invertir && escrito.artista.isNotEmpty) {
+      datos = (artista: escrito.cancion, cancion: escrito.artista);
+      invertida = await escribirEtiquetasAparte(ruta,
+          titulo: datos.cancion, artista: datos.artista);
+    }
 
     // 1) Catálogo: la canción exacta (para portada, letra y para elegir el audio)
     final pista = await catalogo.buscarPista(
@@ -1299,6 +1356,36 @@ class GestorDescargas extends ChangeNotifier {
       duracionRef: duracionArchivo,
     );
     _revisarCancelacion(t);
+
+    // ¿Está al revés? Solo si así no coincide y dándole la vuelta sí.
+    // No se cambia sola: se apunta para que la persona la revise
+    bool coincide(PistaCatalogo? p, String artista, String cancion) =>
+        p != null &&
+        parecido(tituloBase(p.titulo), cancion) >= 0.6 &&
+        p.artistas.any((a) => parecido(a, artista) >= 0.6);
+    if (!op.invertir &&
+        escrito.artista.isNotEmpty &&
+        puedeEscribirEtiquetas(ruta) &&
+        !coincide(pista, datos.artista, datos.cancion)) {
+      final alReves = await catalogo.buscarPista(
+        artista: escrito.cancion,
+        cancion: escrito.artista,
+        duracionRef: duracionArchivo,
+      );
+      _revisarCancelacion(t);
+      if (coincide(alReves, escrito.cancion, escrito.artista)) {
+        invertibles.removeWhere((x) => x.ruta == ruta);
+        invertibles.add((
+          ruta: ruta,
+          tituloAntes: c.titulo,
+          artistaAntes: c.artista,
+          titulo: escrito.artista,
+          artista: escrito.cancion,
+        ));
+        // Con el orden dudoso no se toca nada de esta canción
+        return (letra: false, portada: false, datos: false, audio: false);
+      }
+    }
 
     // 2) Audio (opcional): se baja aparte y solo reemplaza al original si salió bien
     var audioNuevo = false;
@@ -1367,12 +1454,12 @@ class GestorDescargas extends ChangeNotifier {
           titulos: [
             if (pista != null) pista.titulo,
             datos.cancion,
-            tituloBase(c.titulo),
+            if (!invertida) tituloBase(c.titulo),
           ],
           artistas: [
             if (pista != null) ...[pista.artista, pista.artistasJuntos],
             if (datos.artista.isNotEmpty) datos.artista,
-            artistaPrincipal(c.artista),
+            if (!invertida) artistaPrincipal(c.artista),
           ],
           album: pista?.album ?? c.album,
           duracion: duracion,
@@ -1384,6 +1471,7 @@ class GestorDescargas extends ChangeNotifier {
       }
     }
 
+    datosNuevos = datosNuevos || invertida;
     if (letraNueva || portadaNueva || datosNuevos || audioNuevo) {
       await t.reproductor.recargarArchivo(ruta);
       // Con los datos nuevos puede haber quedado igual a otra

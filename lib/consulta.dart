@@ -8,6 +8,7 @@
 // =============================================================
 
 import 'busqueda.dart';
+import 'tolerante.dart';
 
 enum TipoFicha { excluir, filtro, letra }
 
@@ -77,6 +78,20 @@ class Buscable {
       ' ',
     ),
   );
+
+  late final List<String> palabras =
+      palabrasTolerantes('$titulo $artista $album $extra');
+  late final List<String> palabrasLetra = palabrasTolerantes(
+    (_leerLetra?.call() ?? '').replaceAll(
+      RegExp(r'\[[^\]\n]*\]|<[^>\n]*>'),
+      ' ',
+    ),
+  );
+
+  // Frase dentro de la letra: exacta o con errores de escritura
+  bool letraTiene(String frase) =>
+      letra.contains(normalizar(frase)) ||
+      tieneFrase(palabrasLetra, palabrasTolerantes(frase));
 
   // Nombres con los que se puede excluir, por tipo
   late final Map<String, List<String>> nombres = {
@@ -183,7 +198,7 @@ bool cumpleFicha(Buscable b, Ficha f, Set<String> conocidos) {
       };
     case TipoFicha.letra:
       final frase = normalizar(f.valor);
-      return frase.isEmpty || b.letra.contains(frase);
+      return frase.isEmpty || b.letraTiene(f.valor);
   }
 }
 
@@ -205,7 +220,8 @@ List<T> filtrar<T>(
   if (libre.isEmpty && todas.isEmpty) return items;
   return items.where((item) {
     final b = datos(item);
-    return b.texto.contains(libre) &&
+    return (b.texto.contains(libre) ||
+            tienePalabras(b.palabras, palabrasTolerantes(leido.libre))) &&
         todas.every((f) => cumpleFicha(b, f, conocidos));
   }).toList();
 }
@@ -244,7 +260,7 @@ List<Sugerencia> sugerir(
       if (v.length < 2) {
         return const [];
       }
-      final n = universo.where((b) => b.letra.contains(v)).length;
+      final n = universo.where((b) => b.letraTiene(pendiente.valor)).length;
       return [
         Sugerencia(
           Ficha(TipoFicha.letra, pendiente.valor),

@@ -190,7 +190,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                         child: ListView(
                           children: [
                             TarjetaLista(
-                              titulo: 'Toda la biblioteca',
+                              titulo: 'Biblioteca',
                               subtitulo: r.leyendoArchivos
                                   ? (r.avanceAgregar.isEmpty
                                       ? 'Leyendo canciones...'
@@ -203,7 +203,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                                 PantallaLista(
                                   reproductor: r,
                                   id: 'biblioteca',
-                                  titulo: 'Toda la biblioteca',
+                                  titulo: 'Biblioteca',
                                   obtener: () => r.biblioteca,
                                   agregar: true,
                                 ),
@@ -338,7 +338,7 @@ class _PantallaMenuState extends State<PantallaMenu> {
                                   PantallaDescargar(reproductor: r),
                                 ),
                                 child: const Text(
-                                  'Descargar',
+                                  'Añadir',
                                   maxLines: 1,
                                   softWrap: false,
                                   style: TextStyle(

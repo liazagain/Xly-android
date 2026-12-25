@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'main.dart';
+import 'auto_texto.dart';
 
 // Botón circular reutilizable (los de los controles)
 class BotonRedondo extends StatelessWidget {
@@ -200,10 +201,8 @@ class TarjetaLista extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      AutoTexto(
                         titulo,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
@@ -211,10 +210,8 @@ class TarjetaLista extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Text(
+                      AutoTexto(
                         subtitulo,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             fontSize: 13, color: colorTextoSuave),
                       ),

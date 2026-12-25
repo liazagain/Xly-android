@@ -6,6 +6,7 @@ import 'main.dart';
 import 'paginas.dart';
 import 'pantalla_cola.dart';
 import 'pantalla_letra.dart';
+import 'auto_texto.dart';
 
 // Velocidades que aparecen en el menú del botón "1x"
 const velocidades = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -126,24 +127,21 @@ class _PantallaPrincipalState extends State<PantallaPrincipal>
                 ),
               ),
               const SizedBox(height: 20),
-              Text(
+              AutoTexto(
                 cancion?.titulo ?? 'Nada sonando',
                 textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+                maxLineas: 2,
                 style: estiloTitulo.copyWith(fontSize: 14, height: 1.4),
               ),
               const SizedBox(height: 4),
-              Text(
+              AutoTexto(
                 cancion?.artista ??
                     (r.leyendoArchivos && r.biblioteca.isEmpty
                         ? 'Cargando tu música...'
                         : r.biblioteca.isEmpty
-                        ? 'Agrega canciones desde ☰'
+                        ? 'Añade música en ☰ → Añadir'
                         : 'Elige una canción con ☰'),
                 textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 18, color: colorTextoSuave),
               ),
               letraYCorazon(cancion),
@@ -222,15 +220,15 @@ class _PantallaPrincipalState extends State<PantallaPrincipal>
               borderRadius: BorderRadius.circular(8),
               child: Center(
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 250),
+                  duration: Duration(milliseconds: r.animarLetras ? 250 : 0),
                   child: linea == null
                       ? const SizedBox.shrink(key: ValueKey('sin-letra'))
-                      : Text(
+                      : AutoTexto(
                           linea,
                           key: ValueKey(linea),
                           textAlign: TextAlign.center,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          maxLineas: 2,
+                          minimo: 8,
                           style: TextStyle(
                               fontSize: linea == '♪' ? 22 : 14, color: color),
                         ),

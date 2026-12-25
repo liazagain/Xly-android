@@ -8,6 +8,8 @@ import 'package:url_launcher/url_launcher.dart';
 // Repo donde se publican las versiones (tiene que ser público)
 const repoActualizaciones = 'liazagain/Xly-android';
 
+const claveBuscarAlAbrir = 'buscarAlAbrir';
+
 // Pregunta a GitHub por la última release y avisa si es más nueva.
 // avisarSiempre: true = también dice "ya estás al día" o si hubo un error
 // (para el botón manual). Al abrir la app se usa false y no molesta.

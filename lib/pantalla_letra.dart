@@ -5,6 +5,7 @@ import 'busqueda.dart';
 import 'letras.dart';
 import 'lrc.dart';
 import 'main.dart';
+import 'auto_texto.dart';
 
 // =============================================================
 //  PANTALLA DE LETRA (se abre al tocar la letra)
@@ -133,7 +134,7 @@ class _PantallaLetraState extends State<PantallaLetra> {
   void _seguir(int linea) {
     if (linea == _ultimaLinea) return;
     _ultimaLinea = linea;
-    mostrarEnPantalla(_claveActual);
+    mostrarEnPantalla(_claveActual, animar: r.animarLetras);
   }
 
   @override
@@ -159,17 +160,13 @@ class _PantallaLetraState extends State<PantallaLetra> {
               child: Column(
                 children: [
                   const EncabezadoLetra('LETRA'),
-                  Text(
+                  AutoTexto(
                     cancion?.titulo ?? 'Nada sonando',
                     textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 18, color: colorTexto),
                   ),
-                  Text(
+                  AutoTexto(
                     cancion?.artista ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                         fontSize: 14, color: colorTextoSuave),
                   ),
@@ -232,7 +229,7 @@ class _PantallaLetraState extends State<PantallaLetra> {
                   ]),
                   const SizedBox(height: 8),
                   _controles(),
-                  _retraso(),
+                  const SizedBox(height: 8),
                 ],
               ),
             );
@@ -271,25 +268,6 @@ class _PantallaLetraState extends State<PantallaLetra> {
             ),
         ],
       ),
-    );
-  }
-
-  // Audífonos lentos:  Retraso  −  200 ms  +
-  Widget _retraso() {
-    final estilo = TextStyle(color: colorTextoSuave, fontSize: 13);
-    Widget boton(IconData icono, String ayuda, int paso) => IconButton(
-          icon: Icon(icono, color: colorTextoSuave),
-          tooltip: ayuda,
-          onPressed: () => r.cambiarRetrasoAudio(r.retrasoAudio + paso),
-        );
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Text('Retraso de audífonos', style: estilo),
-        boton(Icons.remove, 'La letra va atrasada', -50),
-        Text('${r.retrasoAudio} ms', style: estilo),
-        boton(Icons.add, 'La letra va adelantada', 50),
-      ],
     );
   }
 
@@ -668,14 +646,14 @@ class _PantallaEditarLetraState extends State<PantallaEditarLetra> {
 // =============================================================
 
 // Desplaza la lista hasta que se vea lo que tiene esa clave
-void mostrarEnPantalla(GlobalKey clave) {
+void mostrarEnPantalla(GlobalKey clave, {bool animar = true}) {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     final contexto = clave.currentContext;
     if (contexto == null) return;
     Scrollable.ensureVisible(
       contexto,
       alignment: 0.35,
-      duration: const Duration(milliseconds: 250),
+      duration: Duration(milliseconds: animar ? 250 : 0),
     );
   });
 }
@@ -723,7 +701,7 @@ class EncabezadoLetra extends StatelessWidget {
           onPressed: () => Navigator.of(context).maybePop(),
         ),
         Expanded(
-          child: Text(titulo, style: estiloTitulo.copyWith(fontSize: 12)),
+          child: AutoTexto(titulo, style: estiloTitulo.copyWith(fontSize: 12)),
         ),
         ?derecha,
       ],
